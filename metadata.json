@@ -1,0 +1,6 @@
+{
+  "name": "Social Copilot",
+  "description": "AI-Powered Social Media Copilot. Schedule, analyze, and engage across all your social accounts from one unified dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
