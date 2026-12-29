@@ -3,14 +3,14 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Globe, Users, Plus, ShieldCheck, ChevronDown, CheckCircle, AlertTriangle, ShieldX, Info, Loader2, Trash2, Facebook, Instagram, Link2 } from 'lucide-react';
 import PlatformCard, { SocialAccountExtended } from '../../../components/accounts/platform-card';
 import YouTubeAccountCard from '../../../../components/accounts/youtube-account-card';
-import { useUser } from '@clerk/clerk-react';
+import { useSafeUser } from '../../../lib/clerk-bridge';
 
 const defaultPlatforms: Array<'youtube' | 'linkedin' | 'tiktok'> = [
   'youtube', 'linkedin', 'tiktok'
 ];
 
 export default function SocialAccountsPage() {
-  const { user, isLoaded } = useUser();
+  const { user, isLoaded } = useSafeUser();
   const userId = user?.id || 'user_dev';
 
   const [dbAccounts, setDbAccounts] = useState<SocialAccountExtended[]>([]);

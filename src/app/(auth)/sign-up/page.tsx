@@ -62,7 +62,10 @@ function SignUpSkeleton() {
 }
 
 export default function SignUpPage() {
-  const hasPubKey = !!(import.meta as any).env?.VITE_CLERK_PUBLISHABLE_KEY;
+  const hasPubKey = !!(
+    (import.meta as any).env?.VITE_CLERK_PUBLISHABLE_KEY ||
+    (import.meta as any).env?.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+  );
 
   if (!hasPubKey) {
     return (

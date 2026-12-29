@@ -261,7 +261,10 @@ async function startServer() {
       const appId = process.env.FACEBOOK_APP_ID || process.env.FACEBOOK_CLIENT_ID || '';
       const appSecret = process.env.FACEBOOK_APP_SECRET || process.env.FACEBOOK_CLIENT_SECRET || '';
       const apiVersion = process.env.META_API_VERSION || 'v25.0';
-      const redirectUri = `${getAppUrl()}/api/oauth/${platform}/callback`;
+      const redirectUri =
+        platform === 'facebook' && process.env.META_OAUTH_REDIRECT_URI
+          ? process.env.META_OAUTH_REDIRECT_URI
+          : `${getAppUrl()}/api/oauth/${platform}/callback`;
 
       if (!appId || !appSecret) {
         return res.status(500).send('Meta/Facebook credentials (FACEBOOK_APP_ID, FACEBOOK_APP_SECRET) are missing.');

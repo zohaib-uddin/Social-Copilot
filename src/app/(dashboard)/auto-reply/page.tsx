@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useUser } from '@clerk/clerk-react';
+import { useSafeUser } from '../../../lib/clerk-bridge';
 import { 
   Sparkles, Sliders, Info, Plus, Trash2, Edit2, CheckCircle2, XCircle, Search, 
   Settings, Server, Tag, ShieldCheck, UserCheck, RefreshCw, Layers, 
@@ -97,7 +97,7 @@ function CountdownTimer({ targetTime }: { targetTime: string }) {
 }
 
 export default function AutoReplyPage() {
-  const { user } = useUser();
+  const { user } = useSafeUser();
   const userId = user?.id || 'user_dev';
 
   const [activeTab, setActiveTab] = useState<'rules' | 'logs' | 'settings'>('rules');

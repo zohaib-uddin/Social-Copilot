@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useSafeUser } from '../../lib/clerk-bridge';
 import { motion, AnimatePresence } from 'motion/react';
 import { Camera, CheckCircle, AlertCircle, Loader2, Mail, UserCheck, Smile } from 'lucide-react';
 import { toast } from 'sonner';
 
 export default function ProfileForm() {
-  const { user, isLoaded } = useUser();
+  const { user, isLoaded } = useSafeUser();
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');

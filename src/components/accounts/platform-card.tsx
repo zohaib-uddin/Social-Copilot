@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Twitter, Linkedin, Instagram, Facebook, Youtube, Music, ShieldCheck, RefreshCw, AlertCircle, Users, Activity, Loader2, Info, Eye, X, Power, Trash2, Calendar, Globe, CheckCircle } from 'lucide-react';
 import ConnectButton from './connect-button';
 import { toast } from 'sonner';
-import { useUser } from '@clerk/clerk-react';
+import { useSafeUser } from '../../lib/clerk-bridge';
 
 export interface SocialAccountExtended {
   id: string;
@@ -26,7 +26,7 @@ interface PlatformCardProps {
 }
 
 export default function PlatformCard({ account, onConnectToggle, onRefresh }: PlatformCardProps) {
-  const { user } = useUser();
+  const { user } = useSafeUser();
   const userId = user?.id || 'user_dev';
 
   const [internalLoading, setInternalLoading] = useState(false);

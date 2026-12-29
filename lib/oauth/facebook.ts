@@ -5,7 +5,7 @@ import { socialAccounts } from '../db/schema';
 
 export function getAuthorizationUrl(state: string): string {
   const clientId = process.env.FACEBOOK_APP_ID || process.env.FACEBOOK_CLIENT_ID || '';
-  const redirectUri = getCallbackUrl('facebook');
+  const redirectUri = process.env.META_OAUTH_REDIRECT_URI || getCallbackUrl('facebook');
   const apiVersion = process.env.META_API_VERSION || 'v25.0';
   const scopes = process.env.META_OAUTH_SCOPES || 'pages_manage_posts,pages_read_engagement,pages_show_list,instagram_basic,instagram_content_publish,public_profile';
 
@@ -27,14 +27,14 @@ export interface OAuthResult {
 }
 
 export async function handleCallback(code: string, state: string, userId: string): Promise<OAuthResult> {
-  const clientId = process.env.FACEBOOK_CLIENT_ID;
-  const clientSecret = process.env.FACEBOOK_CLIENT_SECRET;
+  const clientId = process.env.FACEBOOK_APP_ID || process.env.FACEBOOK_CLIENT_ID;
+  const clientSecret = process.env.FACEBOOK_APP_SECRET || process.env.FACEBOOK_CLIENT_SECRET;
 
   if (!clientId || !clientSecret) {
-    return { success: false, error: 'Facebook system variables FACEBOOK_CLIENT_ID or FACEBOOK_CLIENT_SECRET must be configured.' };
+    return { success: false, error: 'Facebook system variables FACEBOOK_APP_ID / FACEBOOK_CLIENT_ID or FACEBOOK_APP_SECRET / FACEBOOK_CLIENT_SECRET must be configured.' };
   }
 
-  const redirectUri = getCallbackUrl('facebook');
+  const redirectUri = process.env.META_OAUTH_REDIRECT_URI || getCallbackUrl('facebook');
   const apiVersion = process.env.META_API_VERSION || 'v25.0';
 
   try {

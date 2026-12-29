@@ -35,7 +35,7 @@ export default function AuthPage({ initialMode, onNavigate, onLoginSuccess, isCl
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-100 px-4 relative overflow-hidden font-sans">
         {/* Immersive Background Glares */}
         <div className="fixed -bottom-32 -left-32 w-96 h-96 bg-violet-600/10 dark:bg-violet-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
-        <div className="fixed -top-32 -right-32 w-96 h-96 bg-indigo-600/10 dark:bg-indigo-Ind-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
+        <div className="fixed -top-32 -right-32 w-96 h-96 bg-indigo-600/10 dark:bg-indigo-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
 
         {/* Top/Left logo */}
         <div 

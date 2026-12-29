@@ -6,14 +6,14 @@ import StatsCards from '../../components/dashboard/stats-cards';
 import AnalyticsChart from '../../components/dashboard/analytics-chart';
 import RecentPostsTable from '../../components/dashboard/recent-posts-table';
 import EmptyState from '../../components/dashboard/empty-state';
-import { useUser } from '@clerk/clerk-react';
+import { useSafeUser } from '../../lib/clerk-bridge';
 
 interface AnalyticsDashboardPageProps {
   onTabChange?: (tab: any) => void;
 }
 
 export default function AnalyticsDashboardPage({ onTabChange }: AnalyticsDashboardPageProps) {
-  const { user, isLoaded } = useUser();
+  const { user, isLoaded } = useSafeUser();
   const userId = user?.id || 'user_dev';
 
   const [dateRange, setDateRange] = useState('All Time');

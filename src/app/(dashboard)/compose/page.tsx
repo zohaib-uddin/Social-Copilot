@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useSafeUser } from '../../../lib/clerk-bridge';
 import { motion, AnimatePresence } from 'motion/react';
 import { fromZonedTime, formatInTimeZone } from 'date-fns-tz';
 import { Save, Send, Sparkles, AlertCircle, ArrowLeft, CheckCircle2, Video, Film, MessageSquare, Image, RefreshCw } from 'lucide-react';
@@ -10,7 +10,7 @@ import AiImageEditor from '../../../components/compose/ai-image-editor';
 import { toast } from 'sonner';
 
 export default function ComposePage() {
-  const { user } = useUser();
+  const { user } = useSafeUser();
   const userId = user?.id || 'user_dev';
 
   // Target Platforms State loaded from backend

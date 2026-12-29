@@ -33,7 +33,7 @@ function generatePKCE(): PKCEPair {
 
 export function getAuthorizationUrl(state: string): string {
   const clientKey = process.env.TIKTOK_CLIENT_KEY || process.env.TIKTOK_CLIENT_ID || '';
-  const redirectUri = 'https://mounting-impeding-smirk.ngrok-free.dev/api/oauth/tiktok/callback';
+  const redirectUri = process.env.TIKTOK_REDIRECT_URI || getCallbackUrl('tiktok');
 
   const { codeVerifier, codeChallenge } = generatePKCE();
 
@@ -69,7 +69,7 @@ export async function handleCallback(code: string, state: string, userId: string
     return { success: false, error: 'TikTok system variables TIKTOK_CLIENT_KEY or TIKTOK_CLIENT_SECRET must be configured.' };
   }
 
-  const redirectUri = 'https://mounting-impeding-smirk.ngrok-free.dev/api/oauth/tiktok/callback';
+  const redirectUri = process.env.TIKTOK_REDIRECT_URI || getCallbackUrl('tiktok');
 
   // Extract and decrypt the PKCE code_verifier from the state parameter
   let codeVerifier = '';
