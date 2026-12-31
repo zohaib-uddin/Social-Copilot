@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Twitter, Linkedin, Instagram, Facebook, Youtube, Music, ShieldCheck, RefreshCw, AlertCircle, Users, Activity, Loader2, Info, Eye, X, Power, Trash2, Calendar, Globe, CheckCircle } from 'lucide-react';
 import ConnectButton from './connect-button';
@@ -7,8 +8,11 @@ import { useSafeUser } from '../../lib/clerk-bridge';
 
 export interface SocialAccountExtended {
   id: string;
-  platform: 'twitter' | 'linkedin' | 'instagram' | 'facebook' | 'tiktok' | 'youtube';
+  platform: 'twitter' | 'linkedin' | 'instagram' | 'facebook' | 'facebook_profile' | 'tiktok' | 'youtube';
   username: string;
+  displayName?: string;
+  handle?: string;
+  accountName?: string;
   avatarUrl: string;
   followers: number;
   averageReach?: string;
@@ -183,7 +187,11 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
   const isTikTok = account.platform === 'tiktok';
   const description = isTikTok ? (dbDetails.bio || 'No TikTok bio provided.') : (dbDetails.description || `Connected ${account.platform} handle in secondary visual publishing networks.`);
   const postCount = dbDetails.videoCount || '0';
-  const totalViews = isTikTok ? (dbDetails.likesCount || '0') : (dbDetails.viewCount || '0');
+  const realViews = parseInt(dbDetails.viewCount || '0', 10) || 0;
+  const realLikes = parseInt(dbDetails.likesCount || '0', 10) || 0;
+  const totalViews = isTikTok ? (realViews > 0 ? String(realViews) : String(realLikes)) : (dbDetails.viewCount || '0');
+  const resolvedDisplayName = account.displayName || dbDetails.displayName || dbDetails.accountName || account.username;
+  const resolvedHandle = (account.handle || dbDetails.customUrl || account.username || '').replace(/^@/, '');
   const bannerUrl = dbDetails.bannerUrl;
 
   return (
@@ -218,13 +226,18 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
             ) : (
               getPlatformIcon(account.platform)
             )}
-            <div>
+            <div className="min-w-0">
               <span className="block text-xs text-slate-400 font-bold capitalize font-mono shrink-0">
                 {account.platform} Studio
               </span>
-              <span className="block text-sm font-black text-slate-850 dark:text-white truncate max-w-[140px]">
-                {account.isConnected ? `@${account.username}` : 'Not Linked'}
+              <span className="block text-sm font-black text-slate-850 dark:text-white truncate max-w-[180px]">
+                {account.isConnected ? (resolvedDisplayName || `@${resolvedHandle}`) : 'Not Linked'}
               </span>
+              {account.isConnected && resolvedHandle && resolvedHandle !== resolvedDisplayName && (
+                <span className="block text-[10px] font-mono text-slate-400 truncate max-w-[180px]">
+                  @{resolvedHandle}
+                </span>
+              )}
             </div>
           </div>
           {statusBadge()}
@@ -235,19 +248,23 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-bold font-mono uppercase tracking-wider flex items-center gap-1">
               <Users className="w-3 h-3 text-slate-400" />
-              <span>Audience</span>
+              <span>Followers</span>
             </span>
             <span className="text-xs font-black font-mono text-slate-800 dark:text-zinc-200">
-              {account.isConnected ? account.followers.toLocaleString() : '—'}
+              {account.isConnected ? (account.followers || 0).toLocaleString() : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-bold font-mono uppercase tracking-wider flex items-center gap-1">
               <Activity className="w-3 h-3 text-slate-400" />
-              <span>Avg Reach</span>
+              <span>{isTikTok && realViews === 0 ? 'Total Likes' : 'Avg Views'}</span>
             </span>
             <span className="text-xs font-black font-mono text-slate-800 dark:text-zinc-200">
-              {account.isConnected ? account.averageReach || 'N/A' : '—'}
+              {account.isConnected
+                ? isTikTok && realViews === 0
+                  ? realLikes.toLocaleString()
+                  : account.averageReach || 'N/A'
+                : '—'}
             </span>
           </div>
         </div>
@@ -275,9 +292,9 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
 
       {/* DISCONNECT CONFIRMATION MODAL */}
       <AnimatePresence>
-        {isConfirmOpen && (
+        {isConfirmOpen && typeof document !== 'undefined' && createPortal(
           <div 
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4" 
+            className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4" 
             id={`${account.platform}-platform-card-disconnect-dialog`}
           >
             <motion.div
@@ -316,22 +333,23 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
                 </button>
               </div>
             </motion.div>
-          </div>
+          </div>,
+          document.body
         )}
       </AnimatePresence>
 
       {/* COMPREHENSIVE VIEW DETAILS MODAL */}
       <AnimatePresence>
-        {isDetailsOpen && (
+        {isDetailsOpen && typeof document !== 'undefined' && createPortal(
           <div 
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-4" 
+            className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-4" 
             id={`${account.platform}-platform-card-details-modal`}
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-[#0c0c0e] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl relative font-sans"
+              className="bg-white dark:bg-[#0c0c0e] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-lg max-h-[92dvh] overflow-y-auto shadow-2xl relative font-sans"
             >
               {/* Profile banner / Cover image */}
               <div className="h-28 w-full bg-slate-950 overflow-hidden relative border-b border-slate-200 dark:border-white/5">
@@ -394,20 +412,20 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
                   <div>
                     <span className="block text-[10px] uppercase font-semibold text-slate-400 tracking-wider">Followers</span>
                     <span className="block text-md font-black text-slate-950 dark:text-white mt-1 font-mono">
-                      {account.followers.toLocaleString()}
+                      {(account.followers || 0).toLocaleString()}
                     </span>
                   </div>
                   <div>
                     <span className="block text-[10px] uppercase font-semibold text-slate-400 tracking-wider">
-                      {isTikTok ? 'Following' : 'Posts Count'}
+                      {isTikTok ? 'Videos' : 'Posts Count'}
                     </span>
                     <span className="block text-md font-black text-slate-950 dark:text-white mt-1 font-mono">
-                      {isTikTok ? parseInt(dbDetails.followingCount || '0', 10).toLocaleString() : parseInt(postCount, 10).toLocaleString()}
+                      {parseInt(postCount, 10).toLocaleString()}
                     </span>
                   </div>
                   <div>
                     <span className="block text-[10px] uppercase font-semibold text-slate-400 tracking-wider">
-                      {isTikTok ? 'Likes' : 'Total Likes / Reach'}
+                      {isTikTok && realViews === 0 ? 'Likes' : 'Total Views'}
                     </span>
                     <span className="block text-md font-black text-slate-950 dark:text-white mt-1 font-mono">
                       {parseInt(totalViews, 10).toLocaleString()}
@@ -499,7 +517,8 @@ export default function PlatformCard({ account, onConnectToggle, onRefresh }: Pl
                 </div>
               </div>
             </motion.div>
-          </div>
+          </div>,
+          document.body
         )}
       </AnimatePresence>
     </motion.div>

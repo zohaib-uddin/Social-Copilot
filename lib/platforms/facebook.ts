@@ -58,7 +58,7 @@ async function uploadFacebookVideoDirect(
   mediaUrl: string,
   title?: string
 ): Promise<string> {
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
   const absoluteMediaUrl = getAbsoluteMediaUrl(mediaUrl);
 
   const isPublicUrl = absoluteMediaUrl.startsWith('https://') &&
@@ -181,7 +181,7 @@ export async function publishFacebookPost(
 
     const pageAccessToken = decrypt(account.accessToken);
     const pageId = account.platformAccountId;
-    const apiVersion = process.env.META_API_VERSION || 'v25.0';
+    const apiVersion = process.env.META_API_VERSION || 'v27.0';
 
     // 2. Validate Character Limits (Facebook max is incredibly generous, but let's check)
     if (content.length > 63206) {
@@ -275,7 +275,7 @@ export async function publishFacebookPostDirect(
   message: string,
   imageUrl?: string
 ): Promise<string> {
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
   let endpoint = `https://graph.facebook.com/${apiVersion}/${pageId}/feed`;
   let bodyParams: Record<string, any> = {
     access_token: pageAccessToken,
@@ -357,7 +357,7 @@ export async function publishFacebookProfilePost(
     }
 
     const userAccessToken = decrypt(account.accessToken);
-    const apiVersion = process.env.META_API_VERSION || 'v25.0';
+    const apiVersion = process.env.META_API_VERSION || 'v27.0';
 
     // Validate limit
     if (content.length > 50000) {

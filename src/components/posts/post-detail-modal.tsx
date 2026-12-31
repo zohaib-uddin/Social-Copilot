@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { 
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Post } from '../../types';
 import StatusBadge from './status-badge';
+import { isVideoMedia, getVideoThumbnailUrl, getVideoPreviewSrc, handleVideoFirstFrameSeek } from '../../lib/media-utils';
 
 // Real branding SVGs
 export const FacebookIcon = (props: React.SVGProps<SVGSVGElement>) => (
@@ -125,6 +127,7 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
     }[];
   } | null>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(false);
+  const [imgError, setImgError] = useState(false);
 
   const triggerEngagementSync = () => {
     if (!post) return;
@@ -158,7 +161,28 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
     return () => clearInterval(intervalId);
   }, [postId, userId]);
 
-  if (!post) return null;
+  useEffect(() => {
+    setImgError(false);
+  }, [postId]);
+
+  useEffect(() => {
+    if (!post) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [post, onClose]);
+
+  if (!post || typeof document === 'undefined') return null;
+
+  const isVideoPost = isVideoMedia(post.mediaUrl, post.postType);
+  const videoPosterUrl = isVideoPost ? getVideoThumbnailUrl(post.mediaUrl) : undefined;
 
   // Split title and description automatically from content block
   const lines = post.content.split('\n');
@@ -186,74 +210,78 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
   };
   const formatLabel = formatLabels[post.postType || ''] || 'Standard Graphic Post';
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-4 select-none font-sans" id="social-post-detail-drawer">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2.5 sm:p-4 md:p-6 font-sans"
+      id="social-post-detail-drawer"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="fixed inset-0 pointer-events-auto" onClick={onClose} />
       
       <motion.div
-        initial={{ scale: 0.95, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        exit={{ scale: 0.95, opacity: 0 }}
+        initial={{ scale: 0.96, opacity: 0, y: 12 }}
+        animate={{ scale: 1, opacity: 1, y: 0 }}
+        exit={{ scale: 0.96, opacity: 0, y: 12 }}
         transition={{ duration: 0.2 }}
-        className="bg-white dark:bg-[#09090b] border border-slate-205 dark:border-white/10 rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl relative z-10 flex flex-col max-h-[90vh]"
+        className="bg-white dark:bg-[#09090b] border border-slate-200 dark:border-white/10 rounded-2xl sm:rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl relative z-10 flex flex-col max-h-[92dvh]"
       >
         {/* Header Block */}
-        <div className="p-5 border-b border-slate-100 dark:border-white/5 flex items-center justify-between bg-slate-50/40 dark:bg-white/2">
-          <div className="flex items-center space-x-2.5">
-            <span className={`w-8 h-8 rounded-lg ${platformStyle.bg} flex items-center justify-center shadow-xs`}>
+        <div className="shrink-0 p-3.5 sm:p-5 border-b border-slate-100 dark:border-white/5 flex items-center justify-between gap-2 bg-slate-50/60 dark:bg-white/[0.03]">
+          <div className="flex items-center space-x-2.5 min-w-0">
+            <span className={`w-8 h-8 shrink-0 rounded-lg ${platformStyle.bg} flex items-center justify-center shadow-xs`}>
               {platformStyle.icon}
             </span>
-            <div>
-              <h3 className="font-display font-black text-xs text-slate-800 dark:text-zinc-200 uppercase tracking-widest leading-none font-mono">
+            <div className="min-w-0">
+              <h3 className="font-display font-black text-[11px] sm:text-xs text-slate-800 dark:text-zinc-200 uppercase tracking-widest leading-none font-mono truncate">
                 Post Breakdown Analysis
               </h3>
-              <p className="text-[9.5px] text-slate-400 font-bold font-mono mt-0.5">
+              <p className="text-[9px] sm:text-[9.5px] text-slate-400 font-bold font-mono mt-0.5 truncate">
                 DATABASE REFERENCE: {post.id}
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/5 text-slate-400 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+            aria-label="Close post details"
+            className="p-2 shrink-0 rounded-xl bg-slate-100/80 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white transition cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         {/* Content Stages */}
-        <div className="p-6 space-y-6 overflow-y-auto flex-1 scrollbar-thin">
+        <div className="p-4 sm:p-6 space-y-5 sm:space-y-6 overflow-y-auto flex-1 overscroll-contain scrollbar-thin">
           {/* Bento-style metadata & Media previews grids */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {/* Left Col: Media Assets */}
             <div className="w-full">
               {post.mediaUrl ? (
-                <div className="relative aspect-video md:aspect-square w-full rounded-2xl overflow-hidden bg-slate-100 dark:bg-zinc-950 border border-slate-100 dark:border-white/5 shadow-inner">
-                  {post.mediaUrl.toLowerCase().includes('.mp4') || 
-                   post.mediaUrl.toLowerCase().includes('.mov') || 
-                   post.mediaUrl.toLowerCase().includes('.webm') || 
-                   post.mediaUrl.toLowerCase().includes('.m4v') || 
-                   post.mediaUrl.toLowerCase().includes('.ogg') || 
-                   post.mediaUrl.toLowerCase().includes('.avi') || 
-                   post.mediaUrl.toLowerCase().includes('.mkv') || 
-                   post.mediaUrl.toLowerCase().includes('video') || 
-                   post.mediaUrl.toLowerCase().includes('/video/') || 
-                   post.mediaUrl.toLowerCase().includes('/uploads/') || 
-                   (post.mediaUrl.toLowerCase().includes('imagekit.io') && (post.mediaUrl.toLowerCase().includes('tr=') || post.mediaUrl.toLowerCase().includes('f-mp4'))) ||
-                   ['video', 'reel', 'short', 'video_post'].includes((post.postType || '').toLowerCase()) ? (
+                <div className="relative aspect-video md:aspect-square w-full rounded-2xl overflow-hidden bg-slate-100 dark:bg-zinc-950 border border-slate-100 dark:border-white/5 shadow-inner flex items-center justify-center">
+                  {isVideoPost ? (
                     <video
-                      src={post.mediaUrl}
+                      src={getVideoPreviewSrc(post.mediaUrl, Boolean(videoPosterUrl))}
+                      poster={videoPosterUrl}
                       controls
                       playsInline
+                      onLoadedMetadata={handleVideoFirstFrameSeek}
                       className="w-full h-full object-contain bg-black"
-                      preload="metadata"
+                      preload="auto"
                     />
+                  ) : imgError ? (
+                    <div className="flex flex-col items-center justify-center p-6 text-center text-slate-400">
+                      <Globe className="w-7 h-7 mb-2 opacity-60" />
+                      <span className="text-[11px] font-bold">Image preview unavailable</span>
+                    </div>
                   ) : (
                     <img
                       src={post.mediaUrl}
                       alt="Campaign Release Visual Asset"
                       className="w-full h-full object-contain"
                       referrerPolicy="no-referrer"
+                      onError={() => setImgError(true)}
                     />
                   )}
                 </div>
@@ -378,7 +406,7 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
             </div>
 
             {/* Real-time Refresh Control Bar (No Sandbox) */}
-            <div className="flex items-center justify-between p-3 bg-slate-50 dark:bg-zinc-950/40 rounded-2xl border border-slate-200/55 dark:border-white/5 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 bg-slate-50 dark:bg-zinc-950/40 rounded-2xl border border-slate-200/55 dark:border-white/5 shadow-xs">
               <div className="flex items-center space-x-2.5">
                 <span className="relative flex h-2 w-2">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 animate-duration-1000"></span>
@@ -438,7 +466,7 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
                       </div>
 
                       {/* Performance Grid metrics */}
-                      <div className="grid grid-cols-4 gap-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
                         {/* Likes */}
                         <div className="p-3 bg-white dark:bg-[#0c0c0e]/60 rounded-xl border border-slate-100 dark:border-white/2 hover:border-rose-300 dark:hover:border-rose-950/40 transition">
                           <div className="flex items-center justify-between">
@@ -552,9 +580,9 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
 
         {/* Dynamic post links if published */}
         {post.status === 'published' && (
-          <div className="p-4 bg-slate-50 dark:bg-white/3 border-t border-slate-100 dark:border-white/5 text-right flex items-center justify-between">
+          <div className="shrink-0 p-3.5 sm:p-4 bg-slate-50 dark:bg-white/[0.03] border-t border-slate-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <span className="text-[10px] text-slate-400 font-bold font-mono">LIVE PUBLISHED CAMPAIGN</span>
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               {post.platforms?.map((plat) => {
                 const details = renderPlatformIconAndStyle(plat);
                 return (
@@ -563,7 +591,7 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
                     href={post.mediaUrl || '#'}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center space-x-1 px-3 py-1.5 rounded-lg text-[10px] bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-bold shadow-3xs hover:border hover:text-slate-950 dark:hover:text-white border-slate-200 cursor-pointer"
+                    className="flex items-center space-x-1 px-3 py-1.5 rounded-lg text-[10px] bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-bold shadow-3xs hover:border hover:text-slate-950 dark:hover:text-white border border-slate-200 dark:border-white/10 cursor-pointer"
                   >
                     <span>View on {details.label}</span>
                     <ExternalLink className="w-3 h-3" />
@@ -574,6 +602,7 @@ export default function PostDetailModal({ post, onClose, userId = 'user_dev' }: 
           </div>
         )}
       </motion.div>
-    </div>
+    </div>,
+    document.body
   );
 }

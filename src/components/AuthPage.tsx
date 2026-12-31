@@ -7,7 +7,7 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Sparkles, ArrowRight, Mail, Lock, ShieldAlert, Eye, EyeOff, User } from 'lucide-react';
 import { PageView } from '../types';
-import { SignIn, SignUp } from '@clerk/clerk-react';
+import { SignIn, SignUp } from '@clerk/react';
 
 interface AuthPageProps {
   initialMode: 'signin' | 'signup';
@@ -25,14 +25,22 @@ export default function AuthPage({ initialMode, onNavigate, onLoginSuccess, isCl
   const [errorMessage, setErrorMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  // Sync mode if changed at parent layer
+  // Sync mode if changed at parent layer & mark fresh auth intent when user visits Sign In / Sign Up
   React.useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
 
+  React.useEffect(() => {
+    if (isClerk) {
+      try {
+        localStorage.setItem('sc_fresh_auth', '1');
+      } catch {}
+    }
+  }, [isClerk, mode]);
+
   if (isClerk) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-100 px-4 relative overflow-hidden font-sans">
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-100 px-4 py-12 relative overflow-hidden font-sans">
         {/* Immersive Background Glares */}
         <div className="fixed -bottom-32 -left-32 w-96 h-96 bg-violet-600/10 dark:bg-violet-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
         <div className="fixed -top-32 -right-32 w-96 h-96 bg-indigo-600/10 dark:bg-indigo-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
@@ -55,12 +63,15 @@ export default function AuthPage({ initialMode, onNavigate, onLoginSuccess, isCl
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.4 }}
-          className="relative z-10 flex justify-center w-full"
+          className="relative z-10 flex flex-col items-center justify-center w-full max-w-md space-y-4"
         >
           {mode === 'signin' ? (
             <SignIn 
-              routing="virtual"
+              routing="hash"
               signUpUrl="/sign-up"
+              fallbackRedirectUrl="/dashboard"
+              forceRedirectUrl="/dashboard"
+              signUpFallbackRedirectUrl="/dashboard"
               appearance={{
                 elements: {
                   rootBox: "mx-auto shadow-2xl rounded-3xl border border-slate-200/50 dark:border-white/10 overflow-hidden",
@@ -77,8 +88,11 @@ export default function AuthPage({ initialMode, onNavigate, onLoginSuccess, isCl
             />
           ) : (
             <SignUp 
-              routing="virtual"
+              routing="hash"
               signInUrl="/sign-in"
+              fallbackRedirectUrl="/dashboard"
+              forceRedirectUrl="/dashboard"
+              signInFallbackRedirectUrl="/dashboard"
               appearance={{
                 elements: {
                   rootBox: "mx-auto shadow-2xl rounded-3xl border border-slate-200/50 dark:border-white/10 overflow-hidden",
@@ -94,6 +108,32 @@ export default function AuthPage({ initialMode, onNavigate, onLoginSuccess, isCl
               }}
             />
           )}
+
+          <div className="text-center text-xs text-slate-500 dark:text-slate-400">
+            {mode === 'signin' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signup');
+                  onNavigate('signup');
+                }}
+                className="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+              >
+                New here? Create a Social Copilot account
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signin');
+                  onNavigate('signin');
+                }}
+                className="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+              >
+                Already have an account? Sign in
+              </button>
+            )}
+          </div>
         </motion.div>
       </div>
     );

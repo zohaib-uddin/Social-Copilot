@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Toaster, toast } from 'sonner';
 import LandingPage from './components/LandingPage';
 import AuthPage from './components/AuthPage';
@@ -23,6 +23,8 @@ interface LocalSessionUser {
 
 const STORAGE_USER_KEY = 'social_copilot_user';
 const STORAGE_THEME_KEY = 'social_copilot_theme';
+const AUTH_FRESH_KEY = 'sc_fresh_auth';
+const AUTH_VERIFIED_KEY = 'sc_verified_uid';
 const HAS_CLERK_KEY = Boolean(
   (import.meta as any).env?.VITE_CLERK_PUBLISHABLE_KEY ||
     (import.meta as any).env?.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
@@ -50,7 +52,16 @@ function mapDbPostToUi(raw: any): Post {
 }
 
 export function App() {
-  const { user: clerkUser, isLoaded: clerkLoaded, isSignedIn: clerkSignedIn } = useSafeUser();
+  const {
+    user: clerkUser,
+    isLoaded: clerkLoaded,
+    isSignedIn: clerkSignedIn,
+    signOut: clerkSignOut,
+    getToken: getClerkToken,
+  } = useSafeUser();
+  const verifiedUidRef = useRef<string | null>(null);
+  const [isVerifyingAuth, setIsVerifyingAuth] = useState(false);
+  const [authVerified, setAuthVerified] = useState(false);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -71,7 +82,7 @@ export function App() {
 
   const [currentView, setCurrentView] = useState<PageView>(() => {
     const path = typeof window !== 'undefined' ? window.location.pathname : '/';
-    if (path.startsWith('/sign-in')) return 'signin';
+    if (path.startsWith('/sign-in') || path.startsWith('/sso-callback')) return 'signin';
     if (path.startsWith('/sign-up')) return 'signup';
     if (path.startsWith('/dashboard')) return 'dashboard';
     return 'landing';
@@ -101,17 +112,19 @@ export function App() {
     },
   ]);
 
-  const activeUser: LocalSessionUser | null =
-    HAS_CLERK_KEY && clerkSignedIn && clerkUser
+  // Strictly trust real Clerk session when Clerk is configured (never fall back to stale localStorage!)
+  const activeUser: LocalSessionUser | null = HAS_CLERK_KEY
+    ? clerkSignedIn && clerkUser
       ? {
           id: clerkUser.id,
           email: clerkUser.emailAddresses?.[0]?.emailAddress || '',
-          name: clerkUser.fullName || clerkUser.firstName || 'Copilot User',
+          name: clerkUser.fullName || clerkUser.firstName || clerkUser.username || 'Copilot User',
           plan: localUser?.plan || 'free',
         }
-      : localUser;
+      : null
+    : localUser;
 
-  const userId = activeUser?.id || 'user_dev';
+  const userId = activeUser?.id || '';
 
   useEffect(() => {
     const root = document.documentElement;
@@ -125,13 +138,148 @@ export function App() {
     } catch {}
   }, [theme]);
 
-  useEffect(() => {
-    if (HAS_CLERK_KEY && clerkLoaded && clerkSignedIn && (currentView === 'signin' || currentView === 'signup')) {
-      setCurrentView('dashboard');
+  const handleNavigate = useCallback((view: PageView) => {
+    setCurrentView(view);
+    if (typeof window !== 'undefined') {
+      const routeMap: Record<PageView, string> = {
+        landing: '/',
+        signin: '/sign-in',
+        signup: '/sign-up',
+        dashboard: '/dashboard',
+      };
+      window.history.replaceState({}, '', routeMap[view]);
     }
-  }, [clerkLoaded, clerkSignedIn, currentView]);
+  }, []);
+
+  // Guard routes & clear stale storage whenever Clerk reports signed-out
+  useEffect(() => {
+    if (!HAS_CLERK_KEY || !clerkLoaded) return;
+
+    if (!clerkSignedIn || !clerkUser) {
+      verifiedUidRef.current = null;
+      setAuthVerified(false);
+      setIsVerifyingAuth(false);
+      try {
+        localStorage.removeItem(STORAGE_USER_KEY);
+        localStorage.removeItem(AUTH_VERIFIED_KEY);
+      } catch {}
+      if (currentView === 'dashboard') {
+        handleNavigate('signin');
+      }
+      return;
+    }
+
+    // Already verified this exact user in memory during this session
+    if (verifiedUidRef.current === clerkUser.id) {
+      if (currentView === 'signin' || currentView === 'signup') {
+        handleNavigate('dashboard');
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const verifyAndSync = async () => {
+      setIsVerifyingAuth(true);
+      try {
+        const token = await getClerkToken();
+        if (!token || cancelled) {
+          setIsVerifyingAuth(false);
+          return;
+        }
+
+        let isFreshAuth = false;
+        try {
+          const freshFlag = localStorage.getItem(AUTH_FRESH_KEY) === '1';
+          const alreadyVerifiedThisUser = localStorage.getItem(AUTH_VERIFIED_KEY) === clerkUser.id;
+          const cameFromClerk =
+            (typeof document !== 'undefined' && document.referrer.includes('clerk')) ||
+            (typeof window !== 'undefined' && window.location.search.includes('__clerk'));
+          const createdRecently = Boolean(
+            clerkUser.createdAt &&
+              Date.now() - new Date(clerkUser.createdAt).getTime() < 5 * 60 * 1000,
+          );
+          // Sync to Neon DB on fresh login/signup, OAuth callback, or when this browser hasn't verified this user yet
+          isFreshAuth =
+            freshFlag ||
+            !alreadyVerifiedThisUser ||
+            cameFromClerk ||
+            createdRecently ||
+            currentView === 'signin' ||
+            currentView === 'signup';
+        } catch {
+          isFreshAuth = true;
+        }
+
+        const endpoint = isFreshAuth ? '/api/auth/clerk-sync' : '/api/auth/clerk-status';
+        const res = await fetch(endpoint, {
+          method: isFreshAuth ? 'POST' : 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+
+        if (cancelled) return;
+
+        if (res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          if (payload?.success && payload?.valid !== false) {
+            verifiedUidRef.current = clerkUser.id;
+            setAuthVerified(true);
+            try {
+              localStorage.removeItem(AUTH_FRESH_KEY);
+              localStorage.setItem(AUTH_VERIFIED_KEY, clerkUser.id);
+            } catch {}
+            if (currentView === 'signin' || currentView === 'signup') {
+              handleNavigate('dashboard');
+            }
+          }
+        } else if (res.status === 401) {
+          const errPayload = await res.json().catch(() => ({}));
+          const reason = errPayload?.reason || 'session_invalid';
+          console.warn('[Auth Guard] Rejecting stale/deleted session:', reason);
+          verifiedUidRef.current = null;
+          setAuthVerified(false);
+          setLocalUser(null);
+          try {
+            localStorage.removeItem(STORAGE_USER_KEY);
+            localStorage.removeItem(AUTH_FRESH_KEY);
+            localStorage.removeItem(AUTH_VERIFIED_KEY);
+          } catch {}
+          await clerkSignOut();
+          toast.error(
+            reason === 'deleted_in_db'
+              ? 'Your account was removed from the database. Please sign up again.'
+              : reason === 'deleted_in_clerk'
+                ? 'Your account no longer exists. Please create a new account.'
+                : 'Your session is no longer active. Please sign in again.',
+          );
+          handleNavigate(reason === 'deleted_in_db' ? 'signup' : 'signin');
+        } else {
+          // Transient 5xx / key-mismatch / network hiccup: don't kick out valid users in a loop
+          console.warn('[Auth Guard] Verification returned non-401 status:', res.status);
+          verifiedUidRef.current = clerkUser.id;
+          setAuthVerified(true);
+          if (currentView === 'signin' || currentView === 'signup') {
+            handleNavigate('dashboard');
+          }
+        }
+      } catch (err) {
+        console.warn('[Auth Guard] Verification skipped due to network error:', err);
+        verifiedUidRef.current = clerkUser.id;
+        setAuthVerified(true);
+      } finally {
+        if (!cancelled) setIsVerifyingAuth(false);
+      }
+    };
+
+    verifyAndSync();
+    return () => {
+      cancelled = true;
+    };
+  }, [clerkLoaded, clerkSignedIn, clerkUser, currentView, getClerkToken, clerkSignOut, handleNavigate]);
 
   const fetchPosts = useCallback(async () => {
+    if (!userId) return;
     try {
       const res = await fetch(`/api/dashboard/posts?userId=${encodeURIComponent(userId)}`);
       if (!res.ok) return;
@@ -145,26 +293,13 @@ export function App() {
   }, [userId]);
 
   useEffect(() => {
-    if (currentView === 'dashboard') {
+    if (currentView === 'dashboard' && userId && (!HAS_CLERK_KEY || authVerified)) {
       fetchPosts();
     }
-  }, [currentView, fetchPosts]);
+  }, [currentView, fetchPosts, userId, authVerified]);
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
-
-  const handleNavigate = (view: PageView) => {
-    setCurrentView(view);
-    if (typeof window !== 'undefined') {
-      const routeMap: Record<PageView, string> = {
-        landing: '/',
-        signin: '/sign-in',
-        signup: '/sign-up',
-        dashboard: '/dashboard',
-      };
-      window.history.replaceState({}, '', routeMap[view]);
-    }
   };
 
   const handleTabChange = (tab: DashboardTab) => {
@@ -199,12 +334,21 @@ export function App() {
     toast.success(`Welcome back, ${name}!`);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    verifiedUidRef.current = null;
+    setAuthVerified(false);
     setLocalUser(null);
+    setPosts([]);
     try {
       localStorage.removeItem(STORAGE_USER_KEY);
+      localStorage.removeItem(AUTH_FRESH_KEY);
+      localStorage.removeItem(AUTH_VERIFIED_KEY);
     } catch {}
+    if (HAS_CLERK_KEY) {
+      await clerkSignOut();
+    }
     handleNavigate('landing');
+    toast.success('Signed out successfully.');
   };
 
   const handleCreatePostWithDate = (dateStr: string) => {
@@ -333,21 +477,29 @@ export function App() {
           isClerk={HAS_CLERK_KEY}
         />
       )}
-      {currentView === 'dashboard' && (
-        <DashboardShell
-          activeTab={activeTab}
-          onTabChange={handleTabChange}
-          theme={theme}
-          toggleTheme={toggleTheme}
-          user={activeUser}
-          onLogout={handleLogout}
-          onCreatePostClick={() => handleTabChange('compose')}
-          notifications={notifications}
-          onMarkNotificationRead={handleMarkNotificationRead}
-        >
-          {renderDashboardContent()}
-        </DashboardShell>
-      )}
+      {currentView === 'dashboard' &&
+        (HAS_CLERK_KEY && (!clerkLoaded || (clerkSignedIn && isVerifyingAuth && !authVerified)) ? (
+          <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#050505] text-slate-500 dark:text-slate-400">
+            <div className="flex flex-col items-center space-y-3">
+              <div className="w-8 h-8 rounded-full border-2 border-violet-500 border-t-transparent animate-spin" />
+              <span className="text-xs font-medium">Verifying your session...</span>
+            </div>
+          </div>
+        ) : (
+          <DashboardShell
+            activeTab={activeTab}
+            onTabChange={handleTabChange}
+            theme={theme}
+            toggleTheme={toggleTheme}
+            user={activeUser}
+            onLogout={handleLogout}
+            onCreatePostClick={() => handleTabChange('compose')}
+            notifications={notifications}
+            onMarkNotificationRead={handleMarkNotificationRead}
+          >
+            {renderDashboardContent()}
+          </DashboardShell>
+        ))}
     </>
   );
 }

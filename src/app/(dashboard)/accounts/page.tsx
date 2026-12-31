@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Globe, Users, Plus, ShieldCheck, ChevronDown, CheckCircle, AlertTriangle, ShieldX, Info, Loader2, Trash2, Facebook, Instagram, Link2 } from 'lucide-react';
+import { Globe, Users, Plus, ShieldCheck, ChevronDown, CheckCircle, AlertTriangle, ShieldX, Info, Loader2, Trash2, Facebook, Instagram, Link2, RefreshCw } from 'lucide-react';
 import PlatformCard, { SocialAccountExtended } from '../../../components/accounts/platform-card';
 import YouTubeAccountCard from '../../../../components/accounts/youtube-account-card';
 import { useSafeUser } from '../../../lib/clerk-bridge';
@@ -16,10 +16,44 @@ export default function SocialAccountsPage() {
   const [dbAccounts, setDbAccounts] = useState<SocialAccountExtended[]>([]);
   const [loading, setLoading] = useState(true);
   const [isDropdownActive, setIsDropdownActive] = useState(false);
+  const [refreshingPlatform, setRefreshingPlatform] = useState<string | null>(null);
   const [notification, setNotification] = useState<{
     type: 'success' | 'warning' | 'info';
     message: string;
   } | null>(null);
+
+  const handleRefreshPlatform = async (platform: string) => {
+    setRefreshingPlatform(platform);
+    try {
+      const res = await fetch('/api/accounts/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, platform }),
+      });
+      const payload = await res.json();
+      if (res.ok && payload.success) {
+        await fetchAccounts();
+        setNotification({
+          type: 'success',
+          message: `Synced latest real stats for ${platform.replace('_', ' ').toUpperCase()}.`,
+        });
+      } else {
+        setNotification({
+          type: 'warning',
+          message: payload.error || `Could not refresh ${platform} stats.`,
+        });
+      }
+      setTimeout(() => setNotification(null), 4000);
+    } catch (err: any) {
+      setNotification({
+        type: 'warning',
+        message: err?.message || `Failed to refresh ${platform} stats.`,
+      });
+      setTimeout(() => setNotification(null), 4000);
+    } finally {
+      setRefreshingPlatform(null);
+    }
+  };
 
   // Fetch updated social connections from Neon DB
   const fetchAccounts = async () => {
@@ -374,41 +408,62 @@ export default function SocialAccountsPage() {
           </div>
         ) : (
           <div className="space-y-4">
-            {/* 3.1 Personal Facebook Profiles */}
-            {dbAccounts.filter(acc => acc.platform === 'facebook_profile').map(profile => (
+            {/* 3.1 Personal Facebook Profiles (enabled & normal on Accounts page) */}
+            {dbAccounts.filter(acc => acc.platform === 'facebook_profile').map(profile => {
+              const displayName = profile.displayName || profile.dbDetails?.displayName || profile.dbDetails?.accountName || profile.username;
+              const rawHandle = profile.handle || profile.dbDetails?.customUrl || '';
+              return (
               <div key={profile.id} className="border border-violet-100/60 dark:border-violet-500/10 rounded-2xl bg-gradient-to-r from-violet-500/5 via-indigo-500/5 to-transparent overflow-hidden">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between p-4 gap-4">
                   <div className="flex items-center space-x-3.5">
                     <img 
                       src={profile.avatarUrl || 'https://via.placeholder.com/150'} 
-                      alt={profile.username || profile.accountName} 
+                      alt={displayName} 
                       className="w-10 h-10 rounded-full object-cover border border-violet-200 dark:border-violet-500/20"
                       referrerPolicy="no-referrer"
                     />
                     <div>
-                      <div className="flex items-center space-x-2">
-                        <span className="text-xs font-extrabold text-slate-900 dark:text-zinc-100">{profile.username || profile.accountName}</span>
+                      <div className="flex items-center space-x-2 flex-wrap">
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-zinc-100">{displayName}</span>
                         <span className="px-1.5 py-0.5 bg-violet-500/15 text-[9px] font-mono font-black text-violet-600 dark:text-violet-400 tracking-tight rounded-sm uppercase">Personal Profile</span>
                       </div>
-                      <span className="text-[10px] text-slate-500 dark:text-zinc-400 mt-0.5 block">Your primary personal Facebook profile timeline destination</span>
+                      <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 mt-0.5 text-[10px] text-slate-500 dark:text-zinc-400 font-mono">
+                        <span>{rawHandle && !rawHandle.startsWith('http') ? rawHandle : (profile.dbDetails?.platformAccountId ? `ID: ${profile.dbDetails.platformAccountId}` : 'Facebook User')}</span>
+                        <span>&bull;</span>
+                        <span>{profile.followers > 0 ? `${profile.followers.toLocaleString()} friends` : 'Friends hidden by Meta API'}</span>
+                      </div>
                     </div>
                   </div>
-                  <button
-                    onClick={() => handleDeleteAccount(profile.id, profile.username || profile.accountName)}
-                    className="self-end sm:self-center p-2 text-slate-400 hover:text-rose-500 hover:bg-rose-500/5 rounded-xl transition cursor-pointer"
-                    title="Disconnect Facebook Profile"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 self-end sm:self-center">
+                    <button
+                      onClick={() => handleRefreshPlatform('facebook_profile')}
+                      disabled={refreshingPlatform === 'facebook_profile'}
+                      className="p-2 text-slate-400 hover:text-violet-600 hover:bg-violet-500/5 rounded-xl transition cursor-pointer disabled:opacity-50"
+                      title="Refresh Profile Stats"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingPlatform === 'facebook_profile' ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteAccount(profile.id, displayName)}
+                      className="p-2 text-slate-400 hover:text-rose-500 hover:bg-rose-500/5 rounded-xl transition cursor-pointer"
+                      title="Disconnect Facebook Profile"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
 
             {/* 3.2 Facebook Pages & Instagram Profiles */}
             {dbAccounts.filter(acc => acc.platform === 'facebook').map(page => {
               const linkedIgs = dbAccounts.filter(
                 ig => ig.platform === 'instagram' && ig.dbDetails?.pageId === page.dbDetails?.platformAccountId
               );
+              const pageName = page.displayName || page.dbDetails?.displayName || page.dbDetails?.accountName || page.username;
+              const pageHandle = page.handle && !page.handle.startsWith('http') ? page.handle : (page.dbDetails?.customUrl || '');
+              const pageViews = parseInt(page.dbDetails?.viewCount || '0', 10) || 0;
 
               return (
                 <div key={page.id} className="border border-slate-200/50 dark:border-white/5 rounded-2xl bg-slate-50/50 dark:bg-zinc-900/10 overflow-hidden">
@@ -417,25 +472,42 @@ export default function SocialAccountsPage() {
                     <div className="flex items-center space-x-3.5">
                       <img 
                         src={page.avatarUrl || 'https://via.placeholder.com/150'} 
-                        alt={page.username} 
+                        alt={pageName} 
                         className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-white/10"
                         referrerPolicy="no-referrer"
                       />
                       <div>
-                        <div className="flex items-center space-x-2">
-                          <span className="text-xs font-bold text-slate-900 dark:text-zinc-100">{page.username}</span>
+                        <div className="flex items-center space-x-2 flex-wrap">
+                          <span className="text-xs font-bold text-slate-900 dark:text-zinc-100">{pageName}</span>
+                          {pageHandle && (
+                            <span className="text-[10px] font-mono text-blue-500">{pageHandle.startsWith('@') ? pageHandle : `@${pageHandle}`}</span>
+                          )}
                           <span className="px-1.5 py-0.5 bg-blue-500/10 text-[9px] font-mono text-blue-500 tracking-tight rounded-sm">Page</span>
                         </div>
-                        <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono mt-0.5 block">{page.followers?.toLocaleString() || 0} followers</span>
+                        <div className="flex items-center flex-wrap gap-x-2.5 text-[10px] text-slate-500 dark:text-zinc-400 font-mono mt-0.5">
+                          <span>{(page.followers || 0).toLocaleString()} followers</span>
+                          <span>&bull;</span>
+                          <span>{pageViews > 0 ? `${pageViews.toLocaleString()} views` : '0 views'}</span>
+                        </div>
                       </div>
                     </div>
-                    <button
-                      onClick={() => handleDeleteAccount(page.id, page.username)}
-                      className="self-end sm:self-center p-2 text-slate-400 hover:text-rose-500 hover:bg-rose-500/5 rounded-xl transition cursor-pointer"
-                      title="Disconnect Facebook Page"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1 self-end sm:self-center">
+                      <button
+                        onClick={() => handleRefreshPlatform('facebook')}
+                        disabled={refreshingPlatform === 'facebook'}
+                        className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-500/5 rounded-xl transition cursor-pointer disabled:opacity-50"
+                        title="Refresh Page Stats"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingPlatform === 'facebook' ? 'animate-spin' : ''}`} />
+                      </button>
+                      <button
+                        onClick={() => handleDeleteAccount(page.id, pageName)}
+                        className="p-2 text-slate-400 hover:text-rose-500 hover:bg-rose-500/5 rounded-xl transition cursor-pointer"
+                        title="Disconnect Facebook Page"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Nested Instagram Business Accounts */}
@@ -446,32 +518,57 @@ export default function SocialAccountsPage() {
                         <span>Linked Instagram Profiles</span>
                       </div>
                       <div className="space-y-2">
-                        {linkedIgs.map(ig => (
+                        {linkedIgs.map(ig => {
+                          const igDisplayName = ig.displayName || ig.dbDetails?.displayName || ig.username;
+                          const igHandle = (ig.dbDetails?.customUrl || ig.username || '').replace(/^@/, '');
+                          const igPosts = parseInt(ig.dbDetails?.videoCount || '0', 10) || 0;
+                          const igViews = parseInt(ig.dbDetails?.viewCount || '0', 10) || 0;
+                          return (
                           <div key={ig.id} className="flex items-center justify-between p-3 bg-slate-50/40 dark:bg-zinc-950/20 border border-slate-200/30 dark:border-white/5 rounded-xl">
                             <div className="flex items-center space-x-3">
                               <img 
                                 src={ig.avatarUrl || 'https://via.placeholder.com/150'} 
-                                alt={ig.username} 
+                                alt={igHandle} 
                                 className="w-8 h-8 rounded-full object-cover border border-slate-200/50 dark:border-white/5"
                                 referrerPolicy="no-referrer"
                               />
                               <div>
-                                <div className="text-xs font-bold text-slate-900 dark:text-zinc-200 flex items-center space-x-1.5">
-                                  <span>@{ig.username}</span>
+                                <div className="text-xs font-bold text-slate-900 dark:text-zinc-200 flex items-center flex-wrap gap-1.5">
+                                  <span>{igDisplayName}</span>
+                                  {igHandle && (
+                                    <span className="text-[10px] font-mono text-pink-500">@{igHandle}</span>
+                                  )}
                                   <span className="px-1 py-0.2 bg-pink-500/10 text-[8px] font-mono text-pink-500 tracking-tight rounded-sm">Business</span>
                                 </div>
-                                <span className="text-[9px] text-zinc-500 font-mono mt-0.5 block">{ig.followers?.toLocaleString() || 0} followers</span>
+                                <div className="flex items-center flex-wrap gap-x-2 text-[9px] text-zinc-500 font-mono mt-0.5">
+                                  <span>{(ig.followers || 0).toLocaleString()} followers</span>
+                                  <span>&bull;</span>
+                                  <span>{igPosts.toLocaleString()} posts</span>
+                                  <span>&bull;</span>
+                                  <span>{igViews > 0 ? `${igViews.toLocaleString()} views` : '0 views'}</span>
+                                </div>
                               </div>
                             </div>
-                            <button
-                              onClick={() => handleDeleteAccount(ig.id, ig.username)}
-                              className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-500/5 rounded-lg transition cursor-pointer"
-                              title="Disconnect Instagram Account"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => handleRefreshPlatform('instagram')}
+                                disabled={refreshingPlatform === 'instagram'}
+                                className="p-1.5 text-slate-400 hover:text-pink-500 hover:bg-pink-500/5 rounded-lg transition cursor-pointer disabled:opacity-50"
+                                title="Refresh Instagram Stats"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${refreshingPlatform === 'instagram' ? 'animate-spin' : ''}`} />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteAccount(ig.id, igHandle || igDisplayName)}
+                                className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-500/5 rounded-lg transition cursor-pointer"
+                                title="Disconnect Instagram Account"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}

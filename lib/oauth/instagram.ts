@@ -6,8 +6,11 @@ import { socialAccounts } from '../db/schema';
 export function getAuthorizationUrl(state: string): string {
   const clientId = process.env.FACEBOOK_APP_ID || process.env.FACEBOOK_CLIENT_ID || '';
   const redirectUri = getCallbackUrl('instagram');
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
-  const scopes = process.env.META_OAUTH_SCOPES || 'pages_manage_posts,pages_read_engagement,pages_show_list,instagram_basic,instagram_content_publish,public_profile';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
+  const scopes = (
+    process.env.META_OAUTH_SCOPES ||
+    'pages_manage_posts,pages_read_engagement,pages_show_list,pages_manage_engagement,instagram_basic,instagram_content_publish,instagram_manage_comments,public_profile'
+  ).trim();
 
   const params = new URLSearchParams({
     client_id: clientId,

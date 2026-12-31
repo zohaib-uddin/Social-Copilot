@@ -1,0 +1,4 @@
+# Written by `inngest deploy`.  `inngest deploy example-config` shows every setting.
+[apps.social-copilot-2]
+serve = { port = 8080, path = "/api/inngest" }
+dockerfile = "./Dockerfile"

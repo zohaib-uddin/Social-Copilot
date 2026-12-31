@@ -24,10 +24,10 @@ export async function fetchYouTubeComments(
       return [];
     }
 
-    // Method A: allThreadsForChannelId se pure channel ke threads ek sath fetch karte hain
+    // Method A: allThreadsRelatedToChannelId se pure channel ke threads ek sath fetch karte hain
     console.log(`[YouTube Comments] [Method A] Fetching threads for channel ${channelId}...`);
     try {
-      const url = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&allThreadsForChannelId=${channelId}&maxResults=100`;
+      const url = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&allThreadsRelatedToChannelId=${channelId}&maxResults=100`;
       const res = await fetch(url, {
         method: 'GET',
         headers: {

@@ -90,15 +90,23 @@ export async function publishTikTokVideo(
 
   const videoSize = videoBuffer.length;
   
-  // TikTok rules: chunk_size must be between 5MB and 64MB.
-  // If the video size is less than 5MB, we must set chunk_size equal to video_size, and total_chunk_count to 1.
-  let chunkSize = 10 * 1024 * 1024; // Default 10MB chunk size
-  let totalChunks = Math.ceil(videoSize / chunkSize);
+  // TikTok Content Posting API rules:
+  // - Single chunk (<= 64MB): chunk_size MUST equal video_size and total_chunk_count = 1
+  // - Multi-chunk (> 64MB): chunk_size between 5MB and 64MB, total_chunk_count = Math.floor(video_size / chunk_size),
+  //   and the final chunk carries any remaining bytes (up to 128MB).
+  const SINGLE_CHUNK_MAX = 64 * 1024 * 1024;
+  const DEFAULT_CHUNK_SIZE = 10 * 1024 * 1024;
+  let chunkSize: number;
+  let totalChunks: number;
 
-  if (videoSize < 5 * 1024 * 1024) {
+  if (videoSize <= SINGLE_CHUNK_MAX) {
     chunkSize = videoSize;
     totalChunks = 1;
-    console.log(`[TikTok Publish] Video is under 5MB. Using single chunk upload: chunk_size = ${chunkSize}`);
+    console.log(`[TikTok Publish] Using single-chunk upload (<=64MB): chunk_size = ${chunkSize}`);
+  } else {
+    chunkSize = DEFAULT_CHUNK_SIZE;
+    totalChunks = Math.floor(videoSize / chunkSize);
+    console.log(`[TikTok Publish] Using multi-chunk upload (>64MB): chunk_size = ${chunkSize}, total_chunks = ${totalChunks}`);
   }
 
   console.log(`[TikTok Publish] Video size: ${videoSize} bytes, Chunk size: ${chunkSize} bytes, Total Chunk Count: ${totalChunks}`);
@@ -237,7 +245,8 @@ export async function publishTikTokVideo(
   // Step 2: Upload Video File in Chunks
   for (let i = 0; i < totalChunks; i++) {
     const start = i * chunkSize;
-    const end = Math.min(start + chunkSize, videoSize);
+    // Include any remainder bytes in the final chunk (TikTok requires Math.floor total_chunk_count)
+    const end = i === totalChunks - 1 ? videoSize : (i + 1) * chunkSize;
     const chunkBuffer = videoBuffer.subarray(start, end);
 
     console.log(`[TikTok Publish] Uploading chunk ${i + 1}/${totalChunks} (bytes ${start}-${end - 1} of ${videoSize})`);

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Youtube, Users, Video, Eye, Globe, Calendar, Info, Trash2, ExternalLink, CheckCircle, AlertTriangle, X, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
-import { useUser } from '@clerk/clerk-react';
+import { useUser } from '@clerk/react';
 
 export interface YouTubeChannelDetails {
   id: string;

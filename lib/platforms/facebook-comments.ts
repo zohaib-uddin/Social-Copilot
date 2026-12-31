@@ -21,7 +21,7 @@ export async function fetchFacebookComments(
   pageAccessToken: string,
   sinceDate?: Date
 ): Promise<FBComment[]> {
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
   const commentsList: FBComment[] = [];
 
   try {
@@ -116,7 +116,7 @@ export async function replyToFacebookComment(
       return { success: false, error: 'Missing parameters: ID, Message ya Token missing hai.' };
     }
 
-    const apiVersion = process.env.META_API_VERSION || 'v25.0';
+    const apiVersion = process.env.META_API_VERSION || 'v27.0';
     const endpoint = `https://graph.facebook.com/${apiVersion}/${commentId}/comments`;
 
     console.log(`[FB Reply POST] Comment ${commentId} par reply ja raha hai: "${message.substring(0, 40)}..."`);

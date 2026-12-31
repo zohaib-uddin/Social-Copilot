@@ -80,7 +80,7 @@ export async function publishInstagramPost(
     // Instagram uses the connected Facebook Page access token for authentication
     const pageAccessToken = decrypt(account.accessToken);
     const igUserId = account.platformAccountId;
-    const apiVersion = process.env.META_API_VERSION || 'v25.0';
+    const apiVersion = process.env.META_API_VERSION || 'v27.0';
 
     // 2. Validate Platform Guard Limits
     if (!mediaUrl) {
@@ -266,7 +266,7 @@ export async function publishInstagramPostDirect(
   caption: string,
   imageUrl: string
 ): Promise<string> {
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
   const absoluteMediaUrl = getAbsoluteMediaUrl(imageUrl);
 
   // Step 1: Create Media Container
@@ -321,7 +321,7 @@ export async function publishInstagramReel(
   caption: string,
   videoUrl: string
 ): Promise<string> {
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
   let absoluteMediaUrl = getAbsoluteMediaUrl(videoUrl);
   let cloudinaryPublicId: string | null = null;
 

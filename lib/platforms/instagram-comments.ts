@@ -16,7 +16,7 @@ export async function fetchInstagramComments(
   accessToken: string,
   sinceDate?: Date
 ): Promise<IGComment[]> {
-  const apiVersion = process.env.META_API_VERSION || 'v25.0';
+  const apiVersion = process.env.META_API_VERSION || 'v27.0';
   const commentsList: IGComment[] = [];
 
   try {
@@ -27,9 +27,15 @@ export async function fetchInstagramComments(
 
     console.log(`[IG Comments] Media objects fetching ho rahi hai ID ${igUserId} ke liye...`);
     
-    // IG Business account ke media fetch karenge aur sath comments
-    const mediaUrl = `https://graph.facebook.com/${apiVersion}/${igUserId}/media?fields=id,media_type,comments{id,text,username,timestamp}&limit=30&access_token=${accessToken}`;
-    const res = await fetch(mediaUrl);
+    // IG Business account ke media fetch karenge aur sath comments (username + from{username} dono request karein)
+    const primaryUrl = `https://graph.facebook.com/${apiVersion}/${igUserId}/media?fields=id,media_type,comments{id,text,username,from{id,username},timestamp}&limit=30&access_token=${accessToken}`;
+    let res = await fetch(primaryUrl);
+
+    if (!res.ok) {
+      // Fallback agar kisi Graph API version mein nested from{username} reject ho
+      const fallbackUrl = `https://graph.facebook.com/${apiVersion}/${igUserId}/media?fields=id,media_type,comments{id,text,username,timestamp}&limit=30&access_token=${accessToken}`;
+      res = await fetch(fallbackUrl);
+    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -50,10 +56,25 @@ export async function fetchInstagramComments(
           continue;
         }
 
+        let resolvedUsername = (c.username || c.from?.username || '').trim();
+        if (!resolvedUsername && c.id) {
+          try {
+            const detailRes = await fetch(
+              `https://graph.facebook.com/${apiVersion}/${c.id}?fields=username,from{id,username}&access_token=${accessToken}`
+            );
+            if (detailRes.ok) {
+              const detailData = await detailRes.json();
+              resolvedUsername = (detailData.username || detailData.from?.username || '').trim();
+            }
+          } catch {
+            // Non-fatal: keep fallback username below
+          }
+        }
+
         commentsList.push({
           id: c.id,
           message: c.text || '',
-          username: c.username || 'anonymous',
+          username: resolvedUsername || 'Instagram User',
           createdTime: c.timestamp,
           platformPostId: item.id,
         });
@@ -81,7 +102,7 @@ export async function replyToInstagramComment(
       return { success: false, error: 'Parameters missing hain: Comment ID, Message ya Token nahi mila.' };
     }
 
-    const apiVersion = process.env.META_API_VERSION || 'v25.0';
+    const apiVersion = process.env.META_API_VERSION || 'v27.0';
     const endpoint = `https://graph.facebook.com/${apiVersion}/${commentId}/replies`;
 
     console.log(`[IG Reply POST] IG Comment ${commentId} par reply post ho raha hai: "${message.substring(0, 45)}..."`);

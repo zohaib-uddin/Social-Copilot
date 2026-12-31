@@ -18,6 +18,7 @@ import {
 import { Post } from '../../types';
 import StatusBadge from './status-badge';
 import { FacebookIcon, TiktokIcon, YouTubeIcon, InstagramIcon, LinkedInIcon } from './post-detail-modal';
+import { isVideoMedia, getVideoThumbnailUrl, getVideoPreviewSrc, handleVideoFirstFrameSeek } from '../../lib/media-utils';
 
 interface PostCardProps {
   key?: string | number;
@@ -32,6 +33,8 @@ export default function PostCard({ post, onDelete, onEdit, onReschedule, onViewD
   const [showActions, setShowActions] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const [posterError, setPosterError] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   // Helper to map platform names to badges with official colors
@@ -135,21 +138,9 @@ export default function PostCard({ post, onDelete, onEdit, onReschedule, onViewD
     setIsMuted(videoRef.current.muted);
   };
 
-  // Detect and tag video posts
-  const isVideo = post.mediaUrl && (
-    post.mediaUrl.toLowerCase().includes('.mp4') ||
-    post.mediaUrl.toLowerCase().includes('.mov') ||
-    post.mediaUrl.toLowerCase().includes('.webm') ||
-    post.mediaUrl.toLowerCase().includes('.m4v') ||
-    post.mediaUrl.toLowerCase().includes('.ogg') ||
-    post.mediaUrl.toLowerCase().includes('.avi') ||
-    post.mediaUrl.toLowerCase().includes('.mkv') ||
-    post.mediaUrl.toLowerCase().includes('video') ||
-    post.mediaUrl.toLowerCase().includes('/video/') ||
-    post.mediaUrl.toLowerCase().includes('/uploads/') ||
-    (post.mediaUrl.toLowerCase().includes('imagekit.io') && (post.mediaUrl.toLowerCase().includes('tr=') || post.mediaUrl.toLowerCase().includes('f-mp4'))) ||
-    ['video', 'reel', 'short', 'video_post'].includes((post.postType || '').toLowerCase())
-  );
+  // Accurately detect video vs image posts (never treat image uploads under /uploads/ as video)
+  const isVideo = isVideoMedia(post.mediaUrl, post.postType);
+  const videoPosterUrl = isVideo && !posterError ? getVideoThumbnailUrl(post.mediaUrl) : undefined;
 
   // Design bento format labels
   const getFormatBadge = () => {
@@ -264,36 +255,79 @@ export default function PostCard({ post, onDelete, onEdit, onReschedule, onViewD
             className="relative aspect-video w-full overflow-hidden bg-slate-100 dark:bg-zinc-900 border-b border-slate-101 dark:border-white/5 group"
           >
             {isVideo ? (
-              <div className="relative w-full h-full">
-                <video
-                  ref={videoRef}
-                  src={post.mediaUrl}
-                  playsInline
-                  loop
-                  muted={isMuted}
-                  className="w-full h-full object-cover select-none"
-                  preload="metadata"
-                />
+              <div className="relative w-full h-full bg-slate-900">
+                {videoPosterUrl && !isPlaying ? (
+                  <img
+                    src={videoPosterUrl}
+                    alt="Video cover"
+                    className="w-full h-full object-cover select-none"
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    onError={() => setPosterError(true)}
+                  />
+                ) : (
+                  <video
+                    ref={videoRef}
+                    src={getVideoPreviewSrc(post.mediaUrl, Boolean(videoPosterUrl))}
+                    poster={videoPosterUrl}
+                    autoPlay={isPlaying}
+                    playsInline
+                    loop
+                    muted={isMuted}
+                    onLoadedMetadata={handleVideoFirstFrameSeek}
+                    className="w-full h-full object-cover select-none"
+                    preload="auto"
+                  />
+                )}
                 
                 {/* Play/Pause Overlay in center */}
                 <div 
-                  onClick={handlePlayToggle}
-                  className={`absolute inset-0 flex items-center justify-center bg-black/30 transition duration-200 cursor-pointer ${
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (videoPosterUrl && !isPlaying) {
+                      setIsPlaying(true);
+                      requestAnimationFrame(() => {
+                        videoRef.current?.play().catch(err => console.warn(err));
+                      });
+                    } else {
+                      handlePlayToggle(e);
+                    }
+                  }}
+                  className={`absolute inset-0 flex items-center justify-center bg-gradient-to-t from-black/45 via-black/15 to-transparent transition duration-200 cursor-pointer ${
                     isPlaying ? 'opacity-0 group-hover:opacity-100' : 'opacity-100'
                   }`}
                 >
-                  <button className="p-3 rounded-full bg-white/20 backdrop-blur-md text-white border border-white/20 hover:scale-110 active:scale-95 transition">
-                    {isPlaying ? <Pause className="w-5 h-5 fill-white text-white" /> : <Play className="w-5 h-5 fill-white text-white" />}
+                  <button
+                    type="button"
+                    aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                    className="p-3 rounded-full bg-white/25 backdrop-blur-md text-white border border-white/30 shadow-lg hover:scale-110 active:scale-95 transition"
+                  >
+                    {isPlaying ? <Pause className="w-5 h-5 fill-white text-white" /> : <Play className="w-5 h-5 fill-white text-white ml-0.5" />}
                   </button>
                 </div>
 
+                {/* Video badge in top-left */}
+                {!isPlaying && (
+                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/55 backdrop-blur-xs text-[9px] font-mono font-bold uppercase tracking-wider text-white border border-white/15">
+                    Video
+                  </span>
+                )}
+
                 {/* Mute/Unmute in corner */}
-                <button
-                  onClick={handleMuteToggle}
-                  className="absolute bottom-2.5 right-2 text-white bg-black/60 hover:bg-black/80 backdrop-blur-xs p-1.5 rounded-lg border border-white/10 opacity-0 group-hover:opacity-100 transition z-10 cursor-pointer"
-                >
-                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
+                {isPlaying && (
+                  <button
+                    type="button"
+                    onClick={handleMuteToggle}
+                    className="absolute bottom-2.5 right-2 text-white bg-black/60 hover:bg-black/80 backdrop-blur-xs p-1.5 rounded-lg border border-white/10 opacity-0 group-hover:opacity-100 transition z-10 cursor-pointer"
+                  >
+                    {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
+            ) : imgError ? (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 dark:bg-zinc-900 text-slate-400 dark:text-zinc-500 p-4 text-center">
+                <Globe className="w-6 h-6 mb-1.5 opacity-60" />
+                <span className="text-[11px] font-bold">Image preview unavailable</span>
               </div>
             ) : (
               <img 
@@ -302,6 +336,7 @@ export default function PostCard({ post, onDelete, onEdit, onReschedule, onViewD
                 className="w-full h-full object-cover select-none transition-transform duration-300 hover:scale-105 animate-fade-in" 
                 loading="lazy"
                 referrerPolicy="no-referrer"
+                onError={() => setImgError(true)}
               />
             )}
           </div>

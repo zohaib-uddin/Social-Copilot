@@ -1,17 +1,10 @@
-// === ENV LOADER - MUST BE FIRST ===
-import { config } from 'dotenv';
-import { resolve } from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = resolve(__filename, '..');
-config({ path: resolve(__dirname, '.env') });
+// === ENV LOADER - MUST BE FIRST (ESM import hoists before normal statements) ===
+import 'dotenv/config';
 
 // === REST OF IMPORTS ===
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { createServer as createViteServer } from 'vite';
 import { Webhook } from 'svix';
 import crypto from 'crypto';
 import { eq, and, lte } from 'drizzle-orm';
@@ -22,6 +15,7 @@ import { inngest } from './lib/inngest/client';
 import { publishPost, checkScheduledPosts, checkNewComments, postScheduledReplies, getOrRefreshAccessToken, commentMonitor, processReplies, schedulePublishPost } from './lib/inngest/functions';
 import { generateAiReply } from './lib/ai/ai-replies';
 import { getImageKitClient } from './lib/imagekit/client';
+import { isCloudinaryConfigured, uploadMedia } from './lib/cloudinary/client';
 import multer from 'multer';
 
 // Real comment automation platforms systems
@@ -51,9 +45,11 @@ const oauthHelpers: Record<string, any> = {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  app.set('trust proxy', 1);
+  const PORT = Number(process.env.PORT) || 3000;
+  const isProd = process.env.NODE_ENV === 'production';
 
-  // Configure Multer for secure and high-capacity local fallback uploads (up to 500MB)
+  // Configure Multer temp staging directory (files are pushed to Cloudinary and cleaned up immediately)
   const multerStorage = multer.diskStorage({
     destination: (req, file, cb) => {
       const dir = path.join(process.cwd(), 'public', 'uploads');
@@ -73,34 +69,55 @@ async function startServer() {
     limits: { fileSize: 500 * 1024 * 1024 } // 500MB Limit
   });
 
+  // Helper: Remove temporary staged file safely after cloud upload completes
+  const removeTempFile = (filePath?: string | null) => {
+    if (!filePath) return;
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch (err) {
+      console.warn('[Temp File Cleanup Warning]', err);
+    }
+  };
+
   // Increased payload limits for high-fidelity media uploads (base64 images & videos)
   app.use(express.json({ limit: '500mb' }));
   app.use(express.urlencoded({ limit: '500mb', extended: true }));
 
-  // Simple request logging middleware to debug routing issues
-  app.use((req, res, next) => {
-    try {
-      fs.appendFileSync(
-        path.join(process.cwd(), 'express_requests.log'),
-        `[${new Date().toISOString()}] ${req.method} ${req.url}\n`
-      );
-    } catch (e) {}
-    next();
+  // Health check endpoint for Hostinger / uptime monitoring
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      env: process.env.NODE_ENV || 'development',
+      cloudinaryConfigured: isCloudinaryConfigured(),
+      timestamp: new Date().toISOString(),
+    });
   });
+
+  // Request file logging only in local development (avoid disk bloat on Hostinger production)
+  if (!isProd) {
+    app.use((req, _res, next) => {
+      try {
+        fs.appendFileSync(
+          path.join(process.cwd(), 'express_requests.log'),
+          `[${new Date().toISOString()}] ${req.method} ${req.url}\n`
+        );
+      } catch (e) {}
+      next();
+    });
+  }
 
   // Pre-route middleware for /api/inngest to handle CORS headers & Validate Env Vars
   app.use('/api/inngest', (req, res, next) => {
-    // 1. Validate Inngest Env variables
+    const isDevMode = process.env.INNGEST_DEV === '1';
     const missing: string[] = [];
     if (!process.env.INNGEST_EVENT_KEY) missing.push('INNGEST_EVENT_KEY');
-    if (!process.env.INNGEST_SIGNING_KEY) missing.push('INNGEST_SIGNING_KEY');
-    if (!process.env.INNGEST_DEV) missing.push('INNGEST_DEV');
+    if (!isDevMode && !process.env.INNGEST_SIGNING_KEY) missing.push('INNGEST_SIGNING_KEY');
 
     if (missing.length > 0) {
       console.warn(`[Inngest Express Warn] Missing environment variables: ${missing.join(', ')}. Inngest background processing or syncing may fail.`);
     }
 
-    // 2. Set strict CORS headers to allow Inngest Dev Server connection
+    // Set CORS headers to allow Inngest Dev Server / Cloud connection
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Inngest-Signature, Authorization, X-Inngest-Env, X-Inngest-Signature, X-Inngest-Server-Kind');
@@ -112,12 +129,193 @@ async function startServer() {
     next();
   });
 
-  // Mount Inngest Middleware for Express API webhook handling and local signature verification
-  app.use('/api/inngest', serve({ client: inngest, functions: [publishPost, checkScheduledPosts, checkNewComments, postScheduledReplies, commentMonitor, processReplies, schedulePublishPost] }));
+  // Mount Inngest Middleware for Express API webhook handling and signature verification
+  app.use('/api/inngest', serve({
+    client: inngest,
+    servePath: '/api/inngest',
+    functions: [publishPost, checkScheduledPosts, checkNewComments, postScheduledReplies, commentMonitor, processReplies, schedulePublishPost],
+  }));
 
-  // Dynamic Database Registration (Local Sync Platform)
+  // Helper: Verify real Clerk session JWT directly against Clerk's Backend REST API
+  async function verifyClerkRequest(req: express.Request): Promise<
+    | { valid: true; userId: string; email: string; name: string }
+    | { valid: false; reason: string; transient?: boolean }
+  > {
+    const clerkSecret = (process.env.CLERK_SECRET_KEY || '').trim();
+    if (!clerkSecret) {
+      return { valid: false, reason: 'clerk_not_configured', transient: true };
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      return { valid: false, reason: 'missing_token' };
+    }
+
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      return { valid: false, reason: 'invalid_token_format' };
+    }
+
+    let payload: any;
+    try {
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      payload = JSON.parse(Buffer.from(base64, 'base64').toString('utf8'));
+    } catch {
+      return { valid: false, reason: 'invalid_token_payload' };
+    }
+
+    const sid = payload?.sid;
+    const sub = payload?.sub;
+    const keyMode = clerkSecret.startsWith('sk_live_') ? 'live' : clerkSecret.startsWith('sk_test_') ? 'test' : 'unknown';
+
+    if (!sid || !sub) {
+      console.warn('[Clerk Verify FAIL] Missing sid/sub in JWT payload.');
+      return { valid: false, reason: 'invalid_token_payload' };
+    }
+
+    // Rely on Clerk's own server-side session status (avoids false "session_expired" on Windows clock skew)
+    try {
+      const sessionRes = await fetch(`https://api.clerk.com/v1/sessions/${encodeURIComponent(sid)}`, {
+        headers: { Authorization: `Bearer ${clerkSecret}` },
+      });
+      if (sessionRes.status === 401) {
+        console.error(`[Clerk Verify ERROR] CLERK_SECRET_KEY (${keyMode}) rejected by Clerk API (HTTP 401). Check that CLERK_SECRET_KEY and NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY belong to the SAME Clerk instance!`);
+        return { valid: false, reason: 'clerk_key_mismatch', transient: true };
+      }
+      if (sessionRes.status === 404) {
+        console.warn(`[Clerk Verify FAIL] Session ${sid} not found in Clerk (${keyMode} instance). If browser uses test keys and server uses live keys (or vice versa), sync them in .env!`);
+        return { valid: false, reason: 'session_inactive' };
+      }
+      if (!sessionRes.ok) {
+        console.warn(`[Clerk Verify WARN] Clerk session API HTTP ${sessionRes.status} (keyMode=${keyMode})`);
+        return { valid: false, reason: 'clerk_api_error', transient: true };
+      }
+
+      const sessionData: any = await sessionRes.json();
+      const allowedStatuses = ['active', 'pending'];
+      if (!allowedStatuses.includes(sessionData.status) || sessionData.user_id !== sub) {
+        console.warn(`[Clerk Verify FAIL] Session ${sid} status="${sessionData.status}" user_id="${sessionData.user_id}" expected="${sub}"`);
+        return { valid: false, reason: 'session_inactive' };
+      }
+      if (sessionData.status === 'pending') {
+        const pendingTasks = Array.isArray(sessionData.tasks)
+          ? sessionData.tasks.map((t: any) => t?.key || t).join(', ')
+          : 'none';
+        console.warn(`[Clerk Verify INFO] Session ${sid} is "pending" (tasks: ${pendingTasks}). Allowing verified user ${sub} — disable forced Organization/Tasks in Clerk Dashboard so sessions start as "active".`);
+      }
+
+      const userRes = await fetch(`https://api.clerk.com/v1/users/${encodeURIComponent(sub)}`, {
+        headers: { Authorization: `Bearer ${clerkSecret}` },
+      });
+      if (userRes.status === 404) {
+        console.warn(`[Clerk Verify FAIL] User ${sub} deleted in Clerk (${keyMode}).`);
+        return { valid: false, reason: 'deleted_in_clerk' };
+      }
+      if (userRes.status === 401) {
+        return { valid: false, reason: 'clerk_key_mismatch', transient: true };
+      }
+      if (!userRes.ok) {
+        console.warn(`[Clerk Verify WARN] Clerk user API HTTP ${userRes.status} (keyMode=${keyMode})`);
+        return { valid: false, reason: 'clerk_api_error', transient: true };
+      }
+
+      const userData: any = await userRes.json();
+      const primaryEmailObj = (userData.email_addresses || []).find(
+        (e: any) => e.id === userData.primary_email_address_id
+      );
+      const email =
+        primaryEmailObj?.email_address ||
+        userData.email_addresses?.[0]?.email_address ||
+        '';
+      const name =
+        [userData.first_name, userData.last_name].filter(Boolean).join(' ').trim() ||
+        userData.username ||
+        (email ? email.split('@')[0] : 'Copilot User');
+
+      if (!email) {
+        return { valid: false, reason: 'missing_email' };
+      }
+
+      return { valid: true, userId: sub, email, name };
+    } catch (err) {
+      console.warn('[Clerk Verify] Network/API error:', err);
+      return { valid: false, reason: 'clerk_api_unreachable', transient: true };
+    }
+  }
+
+  // Verify existing Clerk session AND confirm user still exists in both Clerk & Neon DB
+  app.get('/api/auth/clerk-status', async (req, res) => {
+    const check = await verifyClerkRequest(req);
+    if (check.valid === false) {
+      const fail = check as { valid: false; reason: string; transient?: boolean };
+      const status = fail.transient ? 503 : 401;
+      return res.status(status).json({ success: false, valid: false, reason: fail.reason });
+    }
+
+    try {
+      const rows = await db.select().from(users).where(eq(users.id, check.userId));
+      if (rows.length === 0) {
+        return res.status(401).json({ success: false, valid: false, reason: 'deleted_in_db' });
+      }
+      return res.json({
+        success: true,
+        valid: true,
+        user: {
+          id: rows[0].id,
+          email: rows[0].email,
+          name: rows[0].name || check.name,
+        },
+      });
+    } catch (dbErr: any) {
+      console.error('[Clerk Status DB Error]', dbErr);
+      return res.status(503).json({ success: false, valid: false, reason: 'db_error' });
+    }
+  });
+
+  // Dual-sync verified Clerk user into Neon PostgreSQL (runs on Sign-Up / Sign-In without requiring reachable webhooks)
+  app.post('/api/auth/clerk-sync', async (req, res) => {
+    const check = await verifyClerkRequest(req);
+    if (check.valid === false) {
+      const fail = check as { valid: false; reason: string; transient?: boolean };
+      const status = fail.transient ? 503 : 401;
+      return res.status(status).json({ success: false, valid: false, reason: fail.reason });
+    }
+
+    try {
+      await db
+        .insert(users)
+        .values({
+          id: check.userId,
+          email: check.email.toLowerCase().trim(),
+          name: check.name,
+          createdAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: users.id,
+          set: {
+            email: check.email.toLowerCase().trim(),
+            name: check.name,
+          },
+        });
+      console.log(`[Clerk -> Neon Sync] Verified & synced user ${check.userId} (${check.email})`);
+      return res.json({
+        success: true,
+        valid: true,
+        user: { id: check.userId, email: check.email, name: check.name },
+      });
+    } catch (dbErr: any) {
+      console.error('[Clerk Sync DB Error]', dbErr);
+      return res.status(500).json({ success: false, error: dbErr?.message || 'Neon database sync failed.' });
+    }
+  });
+
+  // Dynamic Database Registration (Local-only fallback — disabled whenever Clerk is configured)
   app.post('/api/auth/signup', async (req, res) => {
-    const { fullName, email, password } = req.body;
+    if (process.env.CLERK_SECRET_KEY) {
+      return res.status(403).json({ success: false, error: 'Please sign up using Clerk authentication.' });
+    }
+    const { fullName, email } = req.body;
     if (!email || !fullName) {
       return res.status(400).json({ success: false, error: 'Full name and email are required.' });
     }
@@ -151,8 +349,11 @@ async function startServer() {
     }
   });
 
-  // Dynamic Database Authentication (Local Sync Platform)
+  // Dynamic Database Authentication (Local-only fallback — disabled whenever Clerk is configured)
   app.post('/api/auth/signin', async (req, res) => {
+    if (process.env.CLERK_SECRET_KEY) {
+      return res.status(403).json({ success: false, error: 'Please sign in using Clerk authentication.' });
+    }
     const { email } = req.body;
     if (!email) {
       return res.status(400).json({ success: false, error: 'Email address is required.' });
@@ -199,6 +400,33 @@ async function startServer() {
     const state = `${userId}:${nonce}`;
 
     const authUrl = helper.getAuthorizationUrl(state);
+    try {
+      const parsed = new URL(authUrl);
+      const clientId =
+        parsed.searchParams.get('client_id') ||
+        parsed.searchParams.get('client_key') ||
+        '(empty)';
+      const redirectUri = parsed.searchParams.get('redirect_uri') || '(empty)';
+      const requestHost = req.get('x-forwarded-host') || req.get('host') || '';
+      console.log(
+        `[OAuth Authorize] platform=${platform} apiPath=${parsed.pathname} client_id=${clientId} redirect_uri=${redirectUri}`
+      );
+      if (/YOUR[-_]|example\.com/i.test(redirectUri)) {
+        console.warn(
+          `[OAuth Authorize WARNING] redirect_uri looks like a placeholder: ${redirectUri} — update .env and restart npm run dev.`
+        );
+      }
+      if (redirectUri.startsWith('http') && requestHost) {
+        const redirectHost = new URL(redirectUri).host;
+        if (redirectHost !== requestHost) {
+          console.warn(
+            `[OAuth Authorize WARNING] Host mismatch! Browser is on "${requestHost}" but redirect_uri points to "${redirectHost}".`
+          );
+        }
+      }
+    } catch {
+      // Ignore URL parse errors for logging
+    }
     res.redirect(authUrl);
   });
 
@@ -258,12 +486,13 @@ async function startServer() {
       }
 
       // 2. Fetch App ID, Secret, and API Version
-      const appId = process.env.FACEBOOK_APP_ID || process.env.FACEBOOK_CLIENT_ID || '';
-      const appSecret = process.env.FACEBOOK_APP_SECRET || process.env.FACEBOOK_CLIENT_SECRET || '';
-      const apiVersion = process.env.META_API_VERSION || 'v25.0';
+      const appId = (process.env.FACEBOOK_APP_ID || process.env.FACEBOOK_CLIENT_ID || '').trim();
+      const appSecret = (process.env.FACEBOOK_APP_SECRET || process.env.FACEBOOK_CLIENT_SECRET || '').trim();
+      const apiVersion = (process.env.META_API_VERSION || 'v27.0').trim();
+      const metaOverride = (process.env.META_OAUTH_REDIRECT_URI || '').trim().replace(/\/+$/, '');
       const redirectUri =
-        platform === 'facebook' && process.env.META_OAUTH_REDIRECT_URI
-          ? process.env.META_OAUTH_REDIRECT_URI
+        platform === 'facebook' && metaOverride
+          ? metaOverride
           : `${getAppUrl()}/api/oauth/${platform}/callback`;
 
       if (!appId || !appSecret) {
@@ -293,30 +522,51 @@ async function startServer() {
       // 4.5. Query the user's main personal Facebook Profile
       let facebookProfileObj = null;
       try {
-        const meRes = await fetch(`https://graph.facebook.com/${apiVersion}/me?fields=id,name,picture.type(large),email,link&access_token=${longLivedToken}`);
+        const meRes = await fetch(`https://graph.facebook.com/${apiVersion}/me?fields=id,name,picture.type(large),email,link,friends.summary(true)&access_token=${longLivedToken}`);
         if (meRes.ok) {
           const meData = await meRes.json();
+          const realFriendsCount = Number(meData?.friends?.summary?.total_count) || 0;
           facebookProfileObj = {
             id: meData.id,
             name: meData.name,
+            displayName: meData.name,
+            customUrl: meData.link || `https://facebook.com/${meData.id}`,
             email: meData.email || `${meData.id}@facebook.com`,
             avatarUrl: meData.picture?.data?.url || '',
             link: meData.link || `https://facebook.com/${meData.id}`,
             accessToken: longLivedToken,
             platform: 'facebook_profile',
-            followers: 0,
+            followers: realFriendsCount,
           };
-          console.log(`[Meta Me Details Query] Succeeded for Profile ${meData.name} (${meData.id})`);
+          console.log(`[Meta Me Details Query] Succeeded for Profile ${meData.name} (${meData.id}), friends=${realFriendsCount}`);
         } else {
-          const meErr = await meRes.text();
-          console.error(`[Meta Me Details Query Failed] HTTP status ${meRes.status}`, meErr);
+          // Graceful fallback without friends edge if user_friends scope is absent
+          const basicMeRes = await fetch(`https://graph.facebook.com/${apiVersion}/me?fields=id,name,picture.type(large),email,link&access_token=${longLivedToken}`);
+          if (basicMeRes.ok) {
+            const meData = await basicMeRes.json();
+            facebookProfileObj = {
+              id: meData.id,
+              name: meData.name,
+              displayName: meData.name,
+              customUrl: meData.link || `https://facebook.com/${meData.id}`,
+              email: meData.email || `${meData.id}@facebook.com`,
+              avatarUrl: meData.picture?.data?.url || '',
+              link: meData.link || `https://facebook.com/${meData.id}`,
+              accessToken: longLivedToken,
+              platform: 'facebook_profile',
+              followers: 0,
+            };
+          } else {
+            const meErr = await basicMeRes.text();
+            console.error(`[Meta Me Details Query Failed] HTTP status ${basicMeRes.status}`, meErr);
+          }
         }
       } catch (err) {
         console.error('[Meta Callback Error] Failed querying /me profile endpoint:', err);
       }
 
       // 5. Query user pages (Page Access Tokens are perpetual!)
-      const pagesRes = await fetch(`https://graph.facebook.com/${apiVersion}/me/accounts?fields=id,name,access_token,picture{url},followers_count&limit=100&access_token=${longLivedToken}`);
+      const pagesRes = await fetch(`https://graph.facebook.com/${apiVersion}/me/accounts?fields=id,name,username,access_token,picture{url},followers_count,fan_count,about&limit=100&access_token=${longLivedToken}`);
       const pagesObj = await pagesRes.json();
       const pages = pagesObj.data || [];
 
@@ -324,7 +574,7 @@ async function startServer() {
       const instagramAccounts = [];
       for (const page of pages) {
         try {
-          const igRes = await fetch(`https://graph.facebook.com/${apiVersion}/${page.id}?fields=instagram_business_account{id,username,name,profile_picture_url,followers_count}&access_token=${page.access_token}`);
+          const igRes = await fetch(`https://graph.facebook.com/${apiVersion}/${page.id}?fields=instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count,biography}&access_token=${page.access_token}`);
           if (igRes.ok) {
             const igData = await igRes.json();
             if (igData.instagram_business_account) {
@@ -334,6 +584,8 @@ async function startServer() {
                 name: igData.instagram_business_account.name || igData.instagram_business_account.username,
                 avatarUrl: igData.instagram_business_account.profile_picture_url,
                 followersCount: igData.instagram_business_account.followers_count || 0,
+                mediaCount: igData.instagram_business_account.media_count || 0,
+                biography: igData.instagram_business_account.biography || '',
                 pageId: page.id,
                 pageAccessToken: page.access_token,
               });
@@ -422,10 +674,14 @@ async function startServer() {
                             const valObj = {
                               id: p.id,
                               name: p.name,
+                              displayName: p.name,
+                              username: p.username || '',
+                              customUrl: p.username ? `@${p.username}` : '',
+                              description: p.about || '',
                               accessToken: p.access_token,
                               avatarUrl: p.picture?.data?.url || '',
                               platform: 'facebook',
-                              followers: p.followers_count || 0
+                              followers: p.followers_count ?? p.fan_count ?? 0
                             };
                             return `
                               <label class="flex items-center justify-between p-4 bg-zinc-900 border border-zinc-800/80 rounded-2xl cursor-pointer hover:border-zinc-700 hover:bg-zinc-900/60 transition group">
@@ -461,6 +717,11 @@ async function startServer() {
                             const valObj = {
                               id: i.id,
                               name: i.name || i.username,
+                              displayName: i.name || i.username,
+                              username: i.username || '',
+                              customUrl: i.username ? `@${i.username}` : '',
+                              bio: i.biography || '',
+                              mediaCount: i.media_count || 0,
                               accessToken: i.pageAccessToken, // Installs have direct Page Access Tokens!
                               avatarUrl: i.avatarUrl || '',
                               platform: 'instagram',
@@ -543,6 +804,17 @@ async function startServer() {
         const expiresAt = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000); // 60 days
         const id = `sa_${targetUserId}_${item.platform}_${item.id}`;
 
+        const realFollowers = Number(item.followers) || 0;
+        const resolvedCustomUrl = item.customUrl || (item.username ? `@${String(item.username).replace(/^@/, '')}` : null);
+        const resolvedDisplayName = item.displayName || item.name || null;
+        const resolvedScopes = (
+          process.env.META_OAUTH_SCOPES ||
+          'public_profile,pages_manage_posts,pages_read_engagement,pages_show_list,pages_manage_engagement,instagram_basic,instagram_content_publish,instagram_manage_comments'
+        )
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
         await db
           .insert(socialAccounts)
           .values({
@@ -550,7 +822,11 @@ async function startServer() {
             userId: targetUserId,
             platform: item.platform,
             platformAccountId: item.id,
-            accountName: item.name,
+            accountName: item.platform === 'instagram' && item.username ? item.username : item.name,
+            displayName: resolvedDisplayName,
+            customUrl: resolvedCustomUrl,
+            description: item.description || null,
+            bio: item.bio || null,
             avatarUrl: item.avatarUrl,
             accessToken: encryptedAccessToken,
             refreshToken: null,
@@ -559,20 +835,27 @@ async function startServer() {
             accountType: item.platform === 'facebook_profile' ? 'profile' : item.platform === 'facebook' ? 'page' : 'business',
             pageId: item.platform === 'facebook' ? item.id : item.platform === 'facebook_profile' ? item.id : item.associatedPageId,
             igUserId: item.platform === 'instagram' ? item.id : null,
-            followersCount: item.followers || 0,
-            subscriberCount: String(item.followers || 0),
-            scopes: ['public_profile', 'email', 'pages_manage_posts', 'pages_read_engagement', 'instagram_basic', 'instagram_content_publish', 'pages_show_list'],
+            followersCount: realFollowers,
+            subscriberCount: String(realFollowers),
+            videoCount: item.mediaCount !== undefined ? String(item.mediaCount) : null,
+            scopes: resolvedScopes,
           })
           .onConflictDoUpdate({
             target: socialAccounts.id,
             set: {
-              accountName: item.name,
+              accountName: item.platform === 'instagram' && item.username ? item.username : item.name,
+              displayName: resolvedDisplayName,
+              customUrl: resolvedCustomUrl,
+              ...(item.description ? { description: item.description } : {}),
+              ...(item.bio ? { bio: item.bio } : {}),
               avatarUrl: item.avatarUrl,
               accessToken: encryptedAccessToken,
               expiresAt,
               isConnected: true,
-              followersCount: item.followers || 0,
-              subscriberCount: String(item.followers || 0),
+              followersCount: realFollowers,
+              subscriberCount: String(realFollowers),
+              ...(item.mediaCount !== undefined ? { videoCount: String(item.mediaCount) } : {}),
+              scopes: resolvedScopes,
             },
           });
       }
@@ -736,22 +1019,69 @@ async function startServer() {
         .from(socialAccounts)
         .where(eq(socialAccounts.userId, userId));
       
+      const formatCompact = (num: number): string => {
+        if (!Number.isFinite(num) || num <= 0) return '0';
+        if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+        if (num >= 1_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+        return `${Math.round(num)}`;
+      };
+
       const formatted = records.map((r) => {
-        let followers = 1250;
-        let averageReach = '4.5k';
-        
-        if (r.platform === 'youtube' && r.subscriberCount) {
-          followers = parseInt(r.subscriberCount, 10) || 0;
-          if (r.viewCount && r.videoCount) {
-            const avg = Math.round((parseInt(r.viewCount, 10) || 0) / (parseInt(r.videoCount, 10) || 1));
-            averageReach = avg >= 1000 ? `${(avg / 1000).toFixed(1)}k` : `${avg}`;
+        const subCount = parseInt(r.subscriberCount || '0', 10) || 0;
+        const vidCount = parseInt(r.videoCount || '0', 10) || 0;
+        const vwCount = parseInt(r.viewCount || '0', 10) || 0;
+
+        let followers = typeof r.followersCount === 'number' && r.followersCount >= 0
+          ? r.followersCount
+          : subCount;
+        let averageReach = 'N/A';
+
+        if (r.platform === 'youtube') {
+          followers = subCount || followers;
+          if (vwCount > 0 && vidCount > 0) {
+            averageReach = formatCompact(Math.round(vwCount / vidCount));
+          } else if (vwCount > 0) {
+            averageReach = formatCompact(vwCount);
+          }
+        } else if (r.platform === 'facebook') {
+          followers = (typeof r.followersCount === 'number' && r.followersCount > 0) ? r.followersCount : subCount;
+          if (vwCount > 0 && vidCount > 0) {
+            averageReach = formatCompact(Math.round(vwCount / vidCount));
+          } else if (vwCount > 0) {
+            averageReach = formatCompact(vwCount);
+          }
+        } else if (r.platform === 'facebook_profile') {
+          followers = (typeof r.followersCount === 'number' && r.followersCount > 0) ? r.followersCount : subCount;
+          averageReach = 'N/A';
+        } else if (r.platform === 'instagram') {
+          followers = (typeof r.followersCount === 'number' && r.followersCount > 0) ? r.followersCount : subCount;
+          if (vwCount > 0 && vidCount > 0) {
+            averageReach = formatCompact(Math.round(vwCount / vidCount));
+          } else if (vwCount > 0) {
+            averageReach = formatCompact(vwCount);
+          }
+        } else if (r.platform === 'tiktok') {
+          followers = (typeof r.followersCount === 'number' && r.followersCount > 0) ? r.followersCount : subCount;
+          if (vwCount > 0 && vidCount > 0) {
+            averageReach = formatCompact(Math.round(vwCount / vidCount));
+          } else if (vwCount > 0) {
+            averageReach = formatCompact(vwCount);
           }
         }
-        
+
+        const displayName = r.displayName || r.accountName;
+        const handle = r.customUrl
+          ? r.customUrl
+          : r.accountName
+            ? `@${r.accountName.replace(/^@/, '')}`
+            : '';
+
         return {
           id: r.id,
           platform: r.platform,
           username: r.accountName,
+          displayName,
+          handle,
           avatarUrl: r.avatarUrl || '',
           followers,
           averageReach,
@@ -1047,22 +1377,111 @@ async function startServer() {
         } catch (ytErr) {
           console.error('[YouTube Stats Refresh Error]', ytErr);
         }
-      } else {
-        // Increment other platform metrics slightly as realistic visual refresh responses
-        const randomFollBoost = Math.floor(Math.random() * 8) + 1;
-        const randomReachBoost = Math.floor(Math.random() * 25) + 5;
-        const currentFollowers = parseInt(account.subscriberCount || '1250', 10) || 1250;
-        const newFollowers = String(currentFollowers + randomFollBoost);
-        const currentVideosCount = parseInt(account.videoCount || '42', 10) || 42;
-        const newVideosCount = String(currentVideosCount + (Math.random() > 0.7 ? 1 : 0));
-        const currentViewsCount = parseInt(account.viewCount || '15400', 10) || 15400;
-        const newViewsCount = String(currentViewsCount + randomReachBoost);
+      } else if (dbPlatform === 'facebook' || dbPlatform === 'facebook_profile' || dbPlatform === 'instagram') {
+        const apiVersion = (process.env.META_API_VERSION || 'v27.0').trim();
+        const accessToken = account.accessToken ? decrypt(account.accessToken) : '';
+        if (!accessToken) {
+          return res.status(400).json({ success: false, error: 'Missing Meta access token. Please reconnect your account.' });
+        }
 
-        await db.update(socialAccounts).set({
-          subscriberCount: newFollowers,
-          videoCount: newVideosCount,
-          viewCount: newViewsCount,
-        }).where(eq(socialAccounts.id, account.id));
+        if (dbPlatform === 'facebook_profile') {
+          const meRes = await fetch(`https://graph.facebook.com/${apiVersion}/me?fields=id,name,picture.type(large),link,friends.summary(true)&access_token=${encodeURIComponent(accessToken)}`);
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            const friendsCount = Number(meData?.friends?.summary?.total_count) || 0;
+            await db.update(socialAccounts).set({
+              accountName: meData.name || account.accountName,
+              displayName: meData.name || account.displayName,
+              customUrl: meData.link || account.customUrl,
+              avatarUrl: meData.picture?.data?.url || account.avatarUrl,
+              followersCount: friendsCount,
+              subscriberCount: String(friendsCount),
+            }).where(eq(socialAccounts.id, account.id));
+          } else {
+            const basicRes = await fetch(`https://graph.facebook.com/${apiVersion}/me?fields=id,name,picture.type(large),link&access_token=${encodeURIComponent(accessToken)}`);
+            if (basicRes.ok) {
+              const meData = await basicRes.json();
+              await db.update(socialAccounts).set({
+                accountName: meData.name || account.accountName,
+                displayName: meData.name || account.displayName,
+                customUrl: meData.link || account.customUrl,
+                avatarUrl: meData.picture?.data?.url || account.avatarUrl,
+              }).where(eq(socialAccounts.id, account.id));
+            }
+          }
+        } else if (dbPlatform === 'facebook') {
+          const pageId = account.pageId || account.platformAccountId;
+          const pageRes = await fetch(`https://graph.facebook.com/${apiVersion}/${pageId}?fields=id,name,username,picture{url},followers_count,fan_count,about&access_token=${encodeURIComponent(accessToken)}`);
+          if (pageRes.ok) {
+            const pData = await pageRes.json();
+            const realFollowers = Number(pData.followers_count ?? pData.fan_count) || 0;
+            let pageViews = parseInt(account.viewCount || '0', 10) || 0;
+            try {
+              const insRes = await fetch(`https://graph.facebook.com/${apiVersion}/${pageId}/insights?metric=page_impressions_unique,page_views_total&period=day&access_token=${encodeURIComponent(accessToken)}`);
+              if (insRes.ok) {
+                const insJson = await insRes.json();
+                const values = Array.isArray(insJson?.data) ? insJson.data : [];
+                const viewsMetric = values.find((m: any) => m.name === 'page_impressions_unique') || values.find((m: any) => m.name === 'page_views_total');
+                const latestVal = viewsMetric?.values?.[viewsMetric.values.length - 1]?.value;
+                if (typeof latestVal === 'number' && latestVal >= 0) {
+                  pageViews = latestVal;
+                }
+              }
+            } catch {
+              // Ignore missing read_insights scope
+            }
+            await db.update(socialAccounts).set({
+              accountName: pData.name || account.accountName,
+              displayName: pData.name || account.displayName,
+              customUrl: pData.username ? `@${pData.username}` : account.customUrl,
+              description: pData.about || account.description,
+              avatarUrl: pData.picture?.data?.url || account.avatarUrl,
+              followersCount: realFollowers,
+              subscriberCount: String(realFollowers),
+              viewCount: String(pageViews),
+            }).where(eq(socialAccounts.id, account.id));
+          } else {
+            const errText = await pageRes.text();
+            return res.status(502).json({ success: false, error: `Meta Graph API rejected Facebook Page refresh: ${errText}` });
+          }
+        } else if (dbPlatform === 'instagram') {
+          const igId = account.igUserId || account.platformAccountId;
+          const igRes = await fetch(`https://graph.facebook.com/${apiVersion}/${igId}?fields=id,username,name,profile_picture_url,followers_count,media_count,biography&access_token=${encodeURIComponent(accessToken)}`);
+          if (igRes.ok) {
+            const igData = await igRes.json();
+            const realFollowers = Number(igData.followers_count) || 0;
+            const mediaCount = Number(igData.media_count) || 0;
+            let igViews = parseInt(account.viewCount || '0', 10) || 0;
+            try {
+              const insRes = await fetch(`https://graph.facebook.com/${apiVersion}/${igId}/insights?metric=views,reach&period=day&access_token=${encodeURIComponent(accessToken)}`);
+              if (insRes.ok) {
+                const insJson = await insRes.json();
+                const items = Array.isArray(insJson?.data) ? insJson.data : [];
+                const viewsItem = items.find((m: any) => m.name === 'views') || items.find((m: any) => m.name === 'reach');
+                const latestVal = viewsItem?.values?.[viewsItem.values.length - 1]?.value;
+                if (typeof latestVal === 'number' && latestVal >= 0) {
+                  igViews = latestVal;
+                }
+              }
+            } catch {
+              // Ignore missing instagram_manage_insights scope
+            }
+            await db.update(socialAccounts).set({
+              accountName: igData.username || igData.name || account.accountName,
+              displayName: igData.name || igData.username || account.displayName,
+              customUrl: igData.username ? `@${igData.username}` : account.customUrl,
+              bio: igData.biography || account.bio,
+              avatarUrl: igData.profile_picture_url || account.avatarUrl,
+              followersCount: realFollowers,
+              subscriberCount: String(realFollowers),
+              videoCount: String(mediaCount),
+              viewCount: String(igViews),
+            }).where(eq(socialAccounts.id, account.id));
+          } else {
+            const errText = await igRes.text();
+            return res.status(502).json({ success: false, error: `Meta Graph API rejected Instagram refresh: ${errText}` });
+          }
+        }
       }
 
       const [updatedAccount] = await db
@@ -1225,7 +1644,7 @@ async function startServer() {
         .from(socialAccounts)
         .where(eq(socialAccounts.userId, userId));
 
-      const apiVersion = process.env.META_API_VERSION || 'v20.0';
+      const apiVersion = process.env.META_API_VERSION || 'v27.0';
       const now = new Date();
       const timeline: Record<string, Record<string, number>> = {};
 
@@ -1375,9 +1794,16 @@ async function startServer() {
               });
             }
           } else if (platform === 'instagram') {
-            // Retrieve Instagram media and views
+            // Retrieve Instagram media + real Insights (fallback without insights so v27.0 never drops the whole chart)
             const igUserId = account.platformAccountId;
-            const mediaRes = await fetch(`https://graph.facebook.com/${apiVersion}/${igUserId}/media?fields=id,timestamp,media_type,like_count,comments_count,plays&limit=30&access_token=${token}`);
+            let mediaRes = await fetch(
+              `https://graph.facebook.com/${apiVersion}/${igUserId}/media?fields=id,timestamp,media_type,like_count,comments_count,insights.metric(views,reach)&limit=30&access_token=${token}`
+            );
+            if (!mediaRes.ok) {
+              mediaRes = await fetch(
+                `https://graph.facebook.com/${apiVersion}/${igUserId}/media?fields=id,timestamp,media_type,like_count,comments_count&limit=30&access_token=${token}`
+              );
+            }
             
             const accountLifetimeViews = parseInt(account.viewCount || '0', 10) || 0;
             let totalFetchedViews = 0;
@@ -1389,7 +1815,15 @@ async function startServer() {
               for (const item of items) {
                 const likes = item.like_count || 0;
                 const comments = item.comments_count || 0;
-                const views = item.plays || (likes * 4) + (comments * 6);
+                const insightRows: any[] = item.insights?.data || [];
+                const viewsMetric = insightRows.find((m) => m.name === 'views')?.values?.[0]?.value;
+                const reachMetric = insightRows.find((m) => m.name === 'reach')?.values?.[0]?.value;
+                const views =
+                  typeof viewsMetric === 'number'
+                    ? viewsMetric
+                    : typeof reachMetric === 'number'
+                      ? reachMetric
+                      : likes + comments;
                 const timestamp = new Date(item.timestamp || now);
                 const label = getLabelForDate(timestamp);
 
@@ -1854,6 +2288,13 @@ async function startServer() {
     try {
       console.log(`[Real Scan] Starting real comments poll for user: ${userId}`);
 
+      // Guard: skip if user does not exist in users table (prevents FK violation 23503)
+      const existingUser = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
+      if (existingUser.length === 0) {
+        console.warn(`[Real Scan] Skipping scan: user "${userId}" not found in users table.`);
+        return;
+      }
+
       // 1. Fetch active rules
       let activeRules = await db.select().from(autoCommentRules).where(
         and(
@@ -2230,9 +2671,8 @@ async function startServer() {
         .where(eq(socialAccounts.isConnected, true));
       
       const userIds = activeUsers.map(u => u.userId).filter(Boolean);
-      // Always guarantee user_dev is scanned if no database users exist yet
-      if (userIds.length === 0 || !userIds.includes('user_dev')) {
-        userIds.push('user_dev');
+      if (userIds.length === 0) {
+        return;
       }
 
       for (const uid of userIds) {
@@ -2385,7 +2825,25 @@ async function startServer() {
     }
 
     if (req.file) {
-      mediaUrl = `/uploads/${req.file.filename}`;
+      const isVideoUpload = (req.file.mimetype || '').startsWith('video/');
+      if (isCloudinaryConfigured()) {
+        try {
+          const uploaded = await uploadMedia(
+            req.file.path,
+            isVideoUpload ? 'video' : 'image',
+            isVideoUpload ? 'social_copilot/videos' : 'social_copilot/images'
+          );
+          mediaUrl = uploaded.url;
+          removeTempFile(req.file.path);
+          console.log(`[POST /api/posts] Stored media permanently on Cloudinary: ${mediaUrl}`);
+        } catch (cloudErr: any) {
+          console.error('[POST /api/posts] Cloudinary upload failed, falling back to local path:', cloudErr?.message || cloudErr);
+          mediaUrl = `/uploads/${req.file.filename}`;
+        }
+      } else {
+        console.warn('[POST /api/posts] Cloudinary env vars missing; storing locally in public/uploads.');
+        mediaUrl = `/uploads/${req.file.filename}`;
+      }
     }
 
     const targetUserId = userId || 'user_dev';
@@ -2663,8 +3121,9 @@ async function startServer() {
         let targetIsRealTime = false;
 
         if (platformPostId) {
-          // Try to fetch active token passing the precise account ID matching the post target platform
-          const token = await getOrRefreshAccessToken(userId, platformClean as any, target.platform).catch(() => null);
+          // Try to fetch active token using the post's real owner when userId is omitted/defaulted
+          const effectiveUserId = (req.query.userId && req.query.userId !== 'user_dev') ? String(req.query.userId) : post.userId;
+          const token = await getOrRefreshAccessToken(effectiveUserId, platformClean as any, target.platform).catch(() => null);
           if (token) {
             try {
               if (platformClean === 'youtube') {
@@ -2684,27 +3143,44 @@ async function startServer() {
                   }
                 }
               } else if (platformClean === 'instagram') {
-                const apiVersion = process.env.META_API_VERSION || 'v20.0';
-                const igUrl = `https://graph.facebook.com/${apiVersion}/${platformPostId}?fields=like_count,comments_count,shares,plays&access_token=${token}`;
+                const apiVersion = (process.env.META_API_VERSION || 'v27.0').trim();
+                // Step 1: Fetch guaranteed real fields only (shares/plays fail on IG Media in Graph API v27.0)
+                const igUrl = `https://graph.facebook.com/${apiVersion}/${platformPostId}?fields=like_count,comments_count,media_type&access_token=${token}`;
                 const apiRes = await fetch(igUrl);
                 if (apiRes.ok) {
                   const apiJson: any = await apiRes.json();
                   targetLikes = typeof apiJson.like_count === 'number' ? apiJson.like_count : 0;
                   targetComments = typeof apiJson.comments_count === 'number' ? apiJson.comments_count : 0;
-                  // Map shares and views natively or calculate organic proxies
-                  targetShares = typeof apiJson.shares?.count === 'number' 
-                    ? apiJson.shares.count 
-                    : Math.floor(targetLikes * 0.14) + Math.floor(targetComments * 0.28);
-                  targetViews = typeof apiJson.plays === 'number' 
-                    ? apiJson.plays 
-                    : (targetLikes * 5) + (targetComments * 12) + 15;
+
+                  // Step 2: Fetch real views/reach/shares via Insights API (graceful fallback if permission or metric unsupported)
+                  const insightMetricSets = ['views,reach,shares,saved', 'views,reach', 'plays,reach'];
+                  for (const metricList of insightMetricSets) {
+                    const insightsRes = await fetch(
+                      `https://graph.facebook.com/${apiVersion}/${platformPostId}/insights?metric=${metricList}&access_token=${token}`
+                    );
+                    if (insightsRes.ok) {
+                      const insightsJson: any = await insightsRes.json();
+                      const rows: any[] = insightsJson?.data || [];
+                      const findVal = (name: string) => {
+                        const row = rows.find((r) => r.name === name);
+                        const val = row?.values?.[0]?.value;
+                        return typeof val === 'number' ? val : null;
+                      };
+                      const realViews = findVal('views') ?? findVal('plays') ?? findVal('reach');
+                      const realShares = findVal('shares');
+                      if (realViews !== null) targetViews = realViews;
+                      if (realShares !== null) targetShares = realShares;
+                      break;
+                    }
+                  }
+
                   targetIsRealTime = true;
                   mustUpdateDb = true;
                 } else {
                   console.warn(`[Instagram Real-time Error] ID: ${platformPostId} Status: ${apiRes.status} | Text: ${await apiRes.text()}`);
                 }
               } else if (platformClean === 'facebook' || platformClean === 'facebook_profile') {
-                const apiVersion = process.env.META_API_VERSION || 'v20.0';
+                const apiVersion = (process.env.META_API_VERSION || 'v27.0').trim();
                 // Consolidate Facebook likes: Use reactions.summary(true) to pull ALL interactions (like, love, sad, haha, wow, angry) as one unified count
                 const fbUrl = `https://graph.facebook.com/${apiVersion}/${platformPostId}?fields=reactions.summary(true),comments.summary(true),shares&access_token=${token}`;
                 let apiRes = await fetch(fbUrl);
@@ -2718,8 +3194,33 @@ async function startServer() {
                   targetLikes = apiJson.reactions?.summary?.total_count || apiJson.likes?.summary?.total_count || 0;
                   targetComments = apiJson.comments?.summary?.total_count || 0;
                   targetShares = apiJson.shares?.count || 0;
-                  // Dynamic Views calculation based on interactions
-                  targetViews = (targetLikes * 6) + (targetComments * 15) + (targetShares * 22) + 25;
+
+                  // Try real impressions/views via Facebook Insights (or video_insights for Reels/Videos); stay honest (0) if unavailable
+                  try {
+                    const postInsightsRes = await fetch(
+                      `https://graph.facebook.com/${apiVersion}/${platformPostId}/insights?metric=post_impressions_unique,post_impressions&access_token=${token}`
+                    );
+                    if (postInsightsRes.ok) {
+                      const postInsightsJson: any = await postInsightsRes.json();
+                      const rows: any[] = postInsightsJson?.data || [];
+                      const imp = rows.find((r) => r.name === 'post_impressions')?.values?.[0]?.value;
+                      const impUnique = rows.find((r) => r.name === 'post_impressions_unique')?.values?.[0]?.value;
+                      if (typeof imp === 'number') targetViews = imp;
+                      else if (typeof impUnique === 'number') targetViews = impUnique;
+                    } else {
+                      const videoInsightsRes = await fetch(
+                        `https://graph.facebook.com/${apiVersion}/${platformPostId}/video_insights?metric=total_video_views&access_token=${token}`
+                      );
+                      if (videoInsightsRes.ok) {
+                        const videoInsightsJson: any = await videoInsightsRes.json();
+                        const viewsVal = videoInsightsJson?.data?.[0]?.values?.[0]?.value;
+                        if (typeof viewsVal === 'number') targetViews = viewsVal;
+                      }
+                    }
+                  } catch {
+                    // Keep targetViews as 0 when insights aren't permitted/available
+                  }
+
                   targetIsRealTime = true;
                   mustUpdateDb = true;
                 } else {
@@ -2859,30 +3360,30 @@ async function startServer() {
 
     const { type: eventType } = evt;
 
-    // Handle user creations safely by inserting them to Neon PostgreSQL
-    if (eventType === 'user.created') {
+    // Handle user creations & updates safely by syncing them to Neon PostgreSQL
+    if (eventType === 'user.created' || eventType === 'user.updated') {
       const { id, email_addresses, first_name, last_name } = evt.data;
       const email = email_addresses?.[0]?.email_address;
       if (!email) {
-        return res.status(400).send('Error: Missing valid email on user.created payload.');
+        return res.status(400).send(`Error: Missing valid email on ${eventType} payload.`);
       }
 
       const name = [first_name, last_name].filter(Boolean).join(' ') || 'Social Member';
 
       try {
-        console.log(`[Clerk Webhook] Syncing user profile data for ${id}`);
+        console.log(`[Clerk Webhook] Syncing (${eventType}) user profile data for ${id}`);
         await db
           .insert(users)
           .values({
             id: id as string,
-            email,
+            email: email.toLowerCase().trim(),
             name,
             createdAt: new Date(),
           })
           .onConflictDoUpdate({
             target: users.id,
             set: {
-              email,
+              email: email.toLowerCase().trim(),
               name,
             },
           });
@@ -2892,6 +3393,21 @@ async function startServer() {
         console.error('[Clerk Webhook] Error mapping profile to Drizzle database:', dbError);
         return res.status(500).send('Database operational exception: Sync failure.');
       }
+    }
+
+    // Handle user deletion by removing the user from Neon PostgreSQL (cascades connected records)
+    if (eventType === 'user.deleted') {
+      const { id } = evt.data || {};
+      if (id) {
+        try {
+          await db.delete(users).where(eq(users.id, id as string));
+          console.log(`[Clerk Webhook] Deleted user ${id} from Neon DB.`);
+        } catch (dbError) {
+          console.error('[Clerk Webhook] Error deleting user from Drizzle database:', dbError);
+          return res.status(500).send('Database operational exception: Delete failure.');
+        }
+      }
+      return res.status(200).json({ status: 'User deletion processed successfully.' });
     }
 
     return res.status(200).json({ status: 'Signal processed successfully' });
@@ -2979,129 +3495,145 @@ async function startServer() {
 
       const filePath = req.file.path;
       const fileName = req.file.filename;
-      console.log(`[Local Upload Fallback] Saved file locally at ${filePath}`);
-
-      // Construct standard local URL path
       const localUrl = `/uploads/${fileName}`;
 
-      // Bypassing ImageKit for ALL video uploads to respect limit constraints and direct-publish design pattern
-      if (isVideo) {
-        return res.json({
-          success: true,
-          url: localUrl,
-          fileId: fileName,
-          thumbnail: localUrl,
-          mediaAsset: {
-            id: 'media_local_' + crypto.randomBytes(8).toString('hex'),
-            url: localUrl,
-            publicId: fileName,
-            localFilePath: filePath,
-          }
-        });
+      // 1. PRIMARY: Always upload both IMAGES and VIDEOS to Cloudinary when configured
+      //    so URLs saved in Neon DB stay permanent even after local/server files are deleted.
+      if (isCloudinaryConfigured()) {
+        try {
+          const cloudResult = await uploadMedia(
+            filePath,
+            isVideo ? 'video' : 'image',
+            isVideo ? 'social_copilot/videos' : 'social_copilot/images'
+          );
+          removeTempFile(filePath);
+          return res.json({
+            success: true,
+            url: cloudResult.url,
+            fileId: cloudResult.publicId,
+            thumbnail: isVideo
+              ? cloudResult.url
+                  .replace('/video/upload/', '/video/upload/so_0,f_jpg,q_auto/')
+                  .replace(/\.(mp4|mov|webm|m4v|ogg|ogv|avi|mkv)$/i, '.jpg')
+              : cloudResult.url,
+            mediaAsset: {
+              id: cloudResult.publicId,
+              url: cloudResult.url,
+              publicId: cloudResult.publicId,
+              provider: 'cloudinary',
+            },
+          });
+        } catch (cloudErr: any) {
+          console.error('[Cloudinary Upload Failed, trying fallback]:', cloudErr?.message || cloudErr);
+        }
       }
 
-      // Check if ImageKit configuration is present
-      const hasImageKitConfig = process.env.IMAGEKIT_PUBLIC_KEY && process.env.IMAGEKIT_PRIVATE_KEY && process.env.IMAGEKIT_URL_ENDPOINT;
+      // 2. SECONDARY: ImageKit CDN fallback for images
+      const hasImageKitConfig =
+        !isVideo &&
+        process.env.IMAGEKIT_PUBLIC_KEY &&
+        process.env.IMAGEKIT_PRIVATE_KEY &&
+        process.env.IMAGEKIT_URL_ENDPOINT;
 
-      if (!hasImageKitConfig) {
-        return res.json({
-          success: true,
-          url: localUrl,
-          fileId: fileName,
-          thumbnail: localUrl,
-          mediaAsset: {
-            id: 'media_local_' + crypto.randomBytes(8).toString('hex'),
-            url: localUrl,
-            publicId: fileName,
-          }
-        });
-      }
+      if (hasImageKitConfig) {
+        try {
+          const imagekit = getImageKitClient();
+          const fileBuffer = fs.readFileSync(filePath);
 
-      // If ImageKit is configured, upload to ImageKit
-      try {
-        const imagekit = getImageKitClient();
-        const fileBuffer = fs.readFileSync(filePath);
-        
-        let uploadResponse = await imagekit.upload({
-          file: fileBuffer,
-          fileName: fileName,
-          folder: '/social_copilot',
-          isPrivateFile: false,
-        });
-
-        // Verification step
-        const verifyRes = await fetch(uploadResponse.url, { method: 'HEAD' }).catch(() => null);
-        if (verifyRes && verifyRes.status === 403) {
-          console.warn(`[Server ImageKit Verification] URL ${uploadResponse.url} returned 403. Retrying root folder '/'...`);
-          uploadResponse = await imagekit.upload({
+          let uploadResponse = await imagekit.upload({
             file: fileBuffer,
             fileName: fileName,
-            folder: '/',
-            useUniqueFileName: true,
+            folder: '/social_copilot',
             isPrivateFile: false,
           });
-        }
 
-        // Clean up the local file since we successfully uploaded to CDN
-        try {
-          fs.unlinkSync(filePath);
-        } catch (cleanupErr) {
-          console.warn('[Cleanup Warning] Failed to delete local temp file:', cleanupErr);
-        }
+          const verifyRes = await fetch(uploadResponse.url, { method: 'HEAD' }).catch(() => null);
+          if (verifyRes && verifyRes.status === 403) {
+            console.warn(`[Server ImageKit Verification] URL ${uploadResponse.url} returned 403. Retrying root folder '/'...`);
+            uploadResponse = await imagekit.upload({
+              file: fileBuffer,
+              fileName: fileName,
+              folder: '/',
+              useUniqueFileName: true,
+              isPrivateFile: false,
+            });
+          }
 
-        return res.json({
-          success: true,
-          url: uploadResponse.url,
-          fileId: uploadResponse.fileId,
-          thumbnail: uploadResponse.url,
-          mediaAsset: {
-            id: uploadResponse.fileId,
+          removeTempFile(filePath);
+
+          return res.json({
+            success: true,
             url: uploadResponse.url,
-            publicId: uploadResponse.name,
-          }
-        });
-      } catch (ikErr: any) {
-        console.warn('[Server ImageKit Upload Failed, returning local fallback URL] error:', ikErr);
-        // Fall back to local URL
-        return res.json({
-          success: true,
-          url: localUrl,
-          fileId: fileName,
-          thumbnail: localUrl,
-          mediaAsset: {
-            id: 'media_local_' + crypto.randomBytes(8).toString('hex'),
-            url: localUrl,
-            publicId: fileName,
-          }
-        });
+            fileId: uploadResponse.fileId,
+            thumbnail: uploadResponse.url,
+            mediaAsset: {
+              id: uploadResponse.fileId,
+              url: uploadResponse.url,
+              publicId: uploadResponse.name,
+              provider: 'imagekit',
+            },
+          });
+        } catch (ikErr: any) {
+          console.warn('[Server ImageKit Upload Failed, returning local fallback URL] error:', ikErr);
+        }
       }
+
+      // 3. LAST RESORT: Local disk fallback (only when no cloud storage credentials are configured)
+      console.warn(`[Local Upload Fallback] Saved file locally at ${filePath}. Configure CLOUDINARY_* env vars for permanent cloud hosting.`);
+      return res.json({
+        success: true,
+        url: localUrl,
+        fileId: fileName,
+        thumbnail: localUrl,
+        mediaAsset: {
+          id: 'media_local_' + crypto.randomBytes(8).toString('hex'),
+          url: localUrl,
+          publicId: fileName,
+          localFilePath: filePath,
+          provider: 'local',
+        },
+      });
     } catch (err: any) {
       console.error('[Express Upload Error]', err);
       return res.status(500).json({ success: false, error: err.message || 'Server upload failure' });
     }
   });
 
-  // D. Local static uploads directory serving
+  // D. Local static uploads directory serving (for legacy/fallback assets)
   app.use('/public/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')));
   app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')));
 
-  // C. Vite Dev Middleware / Asset Serving
-  if (process.env.NODE_ENV !== 'production') {
+  // C. Vite Dev Middleware / Production Static Asset Serving
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    const distPath = path.resolve(process.cwd(), 'dist');
+    const indexHtml = path.join(distPath, 'index.html');
+    app.use(express.static(distPath, { index: 'index.html' }));
+
+    // SPA fallback for client routes (never swallow missing /api/* endpoints)
     app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ success: false, error: `API route not found: ${req.path}` });
+      }
+      if (fs.existsSync(indexHtml)) {
+        return res.sendFile(indexHtml);
+      }
+      return res.status(503).send('Application build missing. Run "npm run build" first.');
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on ingress routing http://localhost:${PORT}`);
+    console.log(`Server listening on http://0.0.0.0:${PORT} (env=${process.env.NODE_ENV || 'development'}, cloudinary=${isCloudinaryConfigured()})`);
   });
 }
 

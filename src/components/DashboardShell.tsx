@@ -23,7 +23,9 @@ import {
   ChevronRight,
   Check,
   AlertCircle,
-  FolderOpen
+  FolderOpen,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react';
 import { DashboardTab, NotificationItem } from '../types';
 
@@ -53,8 +55,25 @@ export default function DashboardShell({
   onMarkNotificationRead
 }: DashboardShellProps) {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && localStorage.getItem('sc_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [showNotificationsDropdown, setShowNotificationsDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('sc_sidebar_collapsed', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  };
 
   const menuItems = [
     { id: 'overview' as DashboardTab, label: 'Dashboard', icon: <BarChart4 className="w-4 h-4" /> },
@@ -82,23 +101,41 @@ export default function DashboardShell({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-100 flex relative overflow-hidden bg-dot-pattern">
+    <div className="h-screen bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-100 flex relative overflow-hidden bg-dot-pattern">
       {/* Decorative Blur Blobs for Frosted Glass popping */}
       <div className="fixed -bottom-32 -left-32 w-96 h-96 bg-violet-600/10 dark:bg-violet-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
       <div className="fixed -top-32 -right-32 w-96 h-96 bg-indigo-600/10 dark:bg-indigo-600/20 blur-[128px] rounded-full pointer-events-none z-0" />
       
-      {/* 1. DESKTOP SIDEBAR (LEFT) - Fixed width, sticky state */}
-      <aside className="hidden lg:flex flex-col w-64 glass-sidebar border-r border-slate-200/50 dark:border-white/10 shrink-0 h-screen sticky top-0 justify-between select-none z-10">
-        
+      {/* 1. DESKTOP SIDEBAR (LEFT) - Fixed viewport height, stationary & collapsible */}
+      <aside
+        className={`hidden lg:flex flex-col glass-sidebar shrink-0 h-screen justify-between select-none z-10 transition-all duration-300 ease-in-out overflow-hidden ${
+          sidebarCollapsed
+            ? 'w-0 opacity-0 border-r-0 pointer-events-none'
+            : 'w-64 opacity-100 border-r border-slate-200/50 dark:border-white/10'
+        }`}
+      >
+        <div className="w-64 flex flex-col justify-between h-full">
         {/* Top Header Logo */}
         <div>
-          <div className="h-16 px-6 border-b border-slate-150/50 dark:border-white/5 flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-violet-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-violet-500/10">
-              <Sparkles className="w-4.5 h-4.5 text-white animate-pulse" />
+          <div className="h-16 px-5 border-b border-slate-150/50 dark:border-white/5 flex items-center justify-between">
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-violet-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-violet-500/10 shrink-0">
+                <Sparkles className="w-4.5 h-4.5 text-white animate-pulse" />
+              </div>
+              <span className="font-display font-extrabold text-base bg-gradient-to-r from-violet-600 to-indigo-600 dark:from-violet-400 dark:to-indigo-400 bg-clip-text text-transparent truncate">
+                Social Copilot
+              </span>
             </div>
-            <span className="font-display font-extrabold text-base bg-gradient-to-r from-violet-600 to-indigo-600 dark:from-violet-400 dark:to-indigo-400 bg-clip-text text-transparent">
-              Social Copilot
-            </span>
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              id="sidebar-collapse-btn"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/10 transition cursor-pointer shrink-0"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
           </div>
 
           {/* Navigation Links */}
@@ -156,6 +193,7 @@ export default function DashboardShell({
           </div>
         </div>
 
+        </div>
       </aside>
 
       {/* 2. MOBILE HAMBURGER DRAWER */}
@@ -234,31 +272,45 @@ export default function DashboardShell({
         )}
       </AnimatePresence>
 
-      {/* 3. MAIN WRAPPER: Header & Content rendering */}
-      <div className="flex-1 flex flex-col min-w-0 z-10">
+      {/* 3. MAIN WRAPPER: Header & Content rendering (independent scroll) */}
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden z-10">
         
         {/* TOP NAVBAR / HEADER */}
-        <header className="sticky top-0 z-40 glass-nav border-b border-slate-150/50 dark:border-white/5 h-16 flex items-center justify-between px-4 sm:px-6 scroll-header">
+        <header className="shrink-0 z-40 glass-nav border-b border-slate-150/50 dark:border-white/5 h-16 flex items-center justify-between gap-2 px-3 sm:px-6 scroll-header">
           
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
             {/* Mobile Sidebar open clicker */}
             <button 
               onClick={() => setMobileSidebarOpen(true)}
               id="header-mobile-hamburger-btn"
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
+              className="p-1.5 shrink-0 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
             >
-              <Menu className="w-5.5 h-5.5" />
+              <Menu className="w-5 h-5" />
             </button>
 
+            {/* Desktop Sidebar expand button (shown when collapsed) */}
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+                id="header-sidebar-expand-btn"
+                className="hidden lg:inline-flex items-center justify-center p-1.5 shrink-0 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/10 border border-slate-200/70 dark:border-white/10 transition cursor-pointer"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            )}
+
             {/* Breadcrumb title */}
-            <div className="flex items-center space-x-1.5 text-xs text-slate-550 dark:text-slate-401 select-none">
-              <span className="font-semibold text-slate-400">Workspace</span>
-              <ChevronRight className="w-3 h-3 text-slate-350" />
-              <span className="font-extrabold font-display text-slate-900 dark:text-white text-sm">{getPageTitle()}</span>
+            <div className="flex items-center space-x-1.5 text-xs text-slate-550 dark:text-slate-401 select-none min-w-0">
+              <span className="hidden sm:inline font-semibold text-slate-400">Workspace</span>
+              <ChevronRight className="hidden sm:inline w-3 h-3 text-slate-350 shrink-0" />
+              <span className="font-extrabold font-display text-slate-900 dark:text-white text-sm truncate">{getPageTitle()}</span>
             </div>
           </div>
 
-          <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-2 sm:space-x-4 shrink-0">
             
             {/* Context New post call to action */}
             <button
@@ -396,17 +448,19 @@ export default function DashboardShell({
         </header>
 
         {/* CONTAINER WORKSPACE STAGE CONTENT */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto relative bg-slate-50/45 dark:bg-slate-950/20 max-w-7xl w-full mx-auto">
-          {/* Framer motion page transition container */}
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.35, ease: 'easeOut' }}
-          >
-            {children}
-          </motion.div>
+        <main className="flex-1 overflow-y-auto overflow-x-hidden relative bg-slate-50/45 dark:bg-slate-950/20">
+          <div className="p-3 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto min-w-0">
+            {/* Framer motion page transition container */}
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.35, ease: 'easeOut' }}
+            >
+              {children}
+            </motion.div>
+          </div>
         </main>
 
       </div>

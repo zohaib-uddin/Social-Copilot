@@ -174,7 +174,7 @@ export default function ComposePage() {
   const isTikTokChosen = selectedPlatforms.some(id => platformsList.find(p => p.id === id)?.platform === 'tiktok');
   const isFacebookChosen = selectedPlatforms.some(id => {
     const plat = platformsList.find(p => p.id === id)?.platform;
-    return plat === 'facebook' || plat === 'facebook_profile';
+    return plat === 'facebook';
   });
 
   // Reactively initialize chosen formats so appropriate fields are shown instantly
@@ -437,6 +437,11 @@ export default function ComposePage() {
   }, [postType, videoAspectRatio, videoDuration, mediaUrl]);
 
   const handleTogglePlatformSelection = (id: string) => {
+    const target = platformsList.find(p => p.id === id);
+    if (target?.platform === 'facebook_profile') {
+      toast.info('Facebook personal profiles are disabled for publishing. Please select a Facebook Page instead.');
+      return;
+    }
     setSelectedPlatforms((prev) =>
       prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
     );
@@ -454,12 +459,15 @@ export default function ComposePage() {
 
   // 2. Draft Storage Endpoint Sync
   const handleSaveDraft = async () => {
-    if (selectedPlatforms.length === 0) {
+    const publishablePlatforms = selectedPlatforms.filter(
+      (id) => platformsList.find((p) => p.id === id)?.platform !== 'facebook_profile'
+    );
+    if (publishablePlatforms.length === 0) {
       toast.error('Please select at least one social channel to archive draft copy.');
       return;
     }
 
-    const isTikTokSelected = selectedPlatforms.some(id => platformsList.find(p => p.id === id)?.platform === 'tiktok');
+    const isTikTokSelected = publishablePlatforms.some(id => platformsList.find(p => p.id === id)?.platform === 'tiktok');
     const hasVideoFormat = postType === 'short' || postType === 'reel' || postType === 'video' || isTikTokSelected;
     const finalContent = hasVideoFormat ? `${ytTitle}\n\n${ytDescription}`.trim() : postContent.trim();
 
@@ -483,7 +491,7 @@ export default function ComposePage() {
         formData.append('userId', userId);
         formData.append('content', finalContent);
         formData.append('status', 'draft');
-        formData.append('platforms', JSON.stringify(selectedPlatforms));
+        formData.append('platforms', JSON.stringify(publishablePlatforms));
         formData.append('postType', isTikTokSelected ? 'video_post' : postType);
         formData.append('videoDuration', (hasVideoFormat ? Math.round(videoDuration || 30) : 0).toString());
         formData.append('metadataJson', JSON.stringify({
@@ -515,7 +523,7 @@ export default function ComposePage() {
             userId: userId,
             content: finalContent,
             status: 'draft',
-            platforms: selectedPlatforms,
+            platforms: publishablePlatforms,
             mediaUrl: mediaUrl,
             postType: isTikTokSelected ? 'video_post' : postType,
             videoDuration: hasVideoFormat ? Math.round(videoDuration || 30) : null,
@@ -584,12 +592,15 @@ export default function ComposePage() {
 
   // 3. Campaign Dispatch Trigger
   const handlePublishNow = async () => {
-    if (selectedPlatforms.length === 0) {
+    const publishablePlatforms = selectedPlatforms.filter(
+      (id) => platformsList.find((p) => p.id === id)?.platform !== 'facebook_profile'
+    );
+    if (publishablePlatforms.length === 0) {
       toast.error('Select at least one connected target profile to publish campaign.');
       return;
     }
 
-    const isTikTokSelected = selectedPlatforms.some(id => platformsList.find(p => p.id === id)?.platform === 'tiktok');
+    const isTikTokSelected = publishablePlatforms.some(id => platformsList.find(p => p.id === id)?.platform === 'tiktok');
     const hasVideoFormat = postType === 'short' || postType === 'reel' || postType === 'video' || isTikTokSelected;
     const finalContent = hasVideoFormat ? `${ytTitle}\n\n${ytDescription}`.trim() : postContent.trim();
 
@@ -633,7 +644,7 @@ export default function ComposePage() {
         if (isScheduled && scheduledTime) {
           formData.append('scheduledTime', scheduledTime);
         }
-        formData.append('platforms', JSON.stringify(selectedPlatforms));
+        formData.append('platforms', JSON.stringify(publishablePlatforms));
         formData.append('postType', isTikTokSelected ? 'video_post' : postType);
         formData.append('videoDuration', (hasVideoFormat ? Math.round(videoDuration || 30) : 0).toString());
         formData.append('metadataJson', JSON.stringify({
@@ -666,7 +677,7 @@ export default function ComposePage() {
             content: finalContent,
             status: isScheduled ? 'scheduled' : 'published',
             scheduledTime,
-            platforms: selectedPlatforms,
+            platforms: publishablePlatforms,
             mediaUrl: mediaUrl,
             postType: isTikTokSelected ? 'video_post' : postType,
             videoDuration: hasVideoFormat ? Math.round(videoDuration || 30) : null,

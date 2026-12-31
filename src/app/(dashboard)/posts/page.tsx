@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
 import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
@@ -378,16 +379,16 @@ export default function PostsPage({
         </div>
 
         {/* View Header toggle switches between pages */}
-        <div className="flex items-center space-x-2 bg-slate-100/90 dark:bg-[#111114] border border-slate-205 dark:border-white/5 p-1 rounded-2xl">
+        <div className="flex items-center self-start md:self-auto space-x-1.5 bg-slate-100/90 dark:bg-[#111114] border border-slate-205 dark:border-white/5 p-1 rounded-2xl">
           <button
             onClick={() => onTabChange && onTabChange('calendar')}
-            className="px-4 py-2 rounded-xl text-xs font-black text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white transition cursor-pointer"
+            className="px-3 sm:px-4 py-2 rounded-xl text-xs font-black text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white transition cursor-pointer whitespace-nowrap"
           >
             Calendar View
           </button>
           <button
             onClick={() => onTabChange && onTabChange('posts')}
-            className="px-4 py-2 rounded-xl text-xs font-black bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs border border-slate-200/40 dark:border-white/5 cursor-pointer"
+            className="px-3 sm:px-4 py-2 rounded-xl text-xs font-black bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs border border-slate-200/40 dark:border-white/5 cursor-pointer whitespace-nowrap"
           >
             Tabular Posts
           </button>
@@ -395,20 +396,22 @@ export default function PostsPage({
       </div>
 
       {/* 2. Filters & Actions Row */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 sm:gap-4 min-w-0">
         
         {/* Underlined filter tabs */}
-        <FilterTabs
-          tabs={filterTabsConfig}
-          activeTab={activeFilter}
-          onTabChange={handleFilterChange}
-          className="shrink-0"
-        />
+        <div className="overflow-x-auto pb-1 -mx-1 px-1 [scrollbar-width:none]">
+          <FilterTabs
+            tabs={filterTabsConfig}
+            activeTab={activeFilter}
+            onTabChange={handleFilterChange}
+            className="shrink-0"
+          />
+        </div>
 
         {/* Search & Sort Controls row */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full xl:w-auto">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full xl:w-auto min-w-0">
           {/* Text search input */}
-          <div className="relative flex-1 sm:w-60 min-w-48">
+          <div className="relative flex-1 sm:w-60 min-w-0">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
@@ -419,12 +422,12 @@ export default function PostsPage({
             />
           </div>
 
-          <div className="flex items-center space-x-2.5 shrink-0">
+          <div className="flex items-center justify-between sm:justify-start space-x-2 shrink-0">
             {/* Sort selector */}
             <div className="flex items-center space-x-1.5 p-1 bg-slate-100/80 dark:bg-[#111114] border border-slate-205 dark:border-white/5 rounded-2xl select-none text-xs font-bold">
               <button
                 onClick={() => setSortBy(sortBy === 'date-desc' ? 'date-asc' : 'date-desc')}
-                className="px-3.5 py-1.5 hover:bg-white dark:hover:bg-zinc-800 rounded-lg text-slate-700 dark:text-zinc-350 hover:text-slate-900 dark:hover:text-white transition flex items-center space-x-2 cursor-pointer shadow-3xs hover:border"
+                className="px-3 sm:px-3.5 py-1.5 hover:bg-white dark:hover:bg-zinc-800 rounded-lg text-slate-700 dark:text-zinc-350 hover:text-slate-900 dark:hover:text-white transition flex items-center space-x-2 cursor-pointer shadow-3xs hover:border whitespace-nowrap"
               >
                 <ArrowUpDown className="w-3.5 h-3.5" />
                 <span className="font-sans font-black">{sortBy === 'date-desc' ? 'Newest First' : 'Oldest First'}</span>
@@ -653,14 +656,14 @@ export default function PostsPage({
 
       {/* 2. EDIT POST MODAL */}
       <AnimatePresence>
-        {editingPost && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 select-none">
+        {editingPost && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 select-none">
             <div className="fixed inset-0" onClick={() => setEditingPost(null)} />
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-[#09090b] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-lg p-5 relative z-10 space-y-4"
+              className="bg-white dark:bg-[#09090b] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-lg max-h-[92dvh] overflow-y-auto p-4 sm:p-5 relative z-10 space-y-4"
             >
               <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-white/5">
                 <h3 className="font-display font-black text-sm text-slate-950 dark:text-white uppercase tracking-wider">
@@ -791,20 +794,21 @@ export default function PostsPage({
                 </button>
               </div>
             </motion.div>
-          </div>
+          </div>,
+          document.body
         )}
       </AnimatePresence>
 
       {/* 3. RESCHEDULE CAMPAIGN MODAL */}
       <AnimatePresence>
-        {reschedulingPost && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 select-none">
+        {reschedulingPost && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 select-none">
             <div className="fixed inset-0" onClick={() => setReschedulingPost(null)} />
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-[#09090b] border border-slate-205 dark:border-white/10 rounded-2xl w-full max-w-sm p-5 relative z-10 space-y-4 font-sans"
+              className="bg-white dark:bg-[#09090b] border border-slate-205 dark:border-white/10 rounded-2xl w-full max-w-sm max-h-[92dvh] overflow-y-auto p-4 sm:p-5 relative z-10 space-y-4 font-sans"
             >
               <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-white/5">
                 <h3 className="font-display font-black text-sm text-slate-950 dark:text-white uppercase tracking-wider">
@@ -876,20 +880,21 @@ export default function PostsPage({
                 </button>
               </div>
             </motion.div>
-          </div>
+          </div>,
+          document.body
         )}
       </AnimatePresence>
 
       {/* 4. LOCAL-ONLY DELETE CONFIRMATION MODAL */}
       <AnimatePresence>
-        {deletingPostId && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 select-none">
+        {deletingPostId && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 select-none">
             <div className="fixed inset-0" onClick={() => setDeletingPostId(null)} />
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-[#09090b] border border-slate-205 dark:border-white/10 rounded-2xl w-full max-w-sm p-5 relative z-10 space-y-4 font-sans"
+              className="bg-white dark:bg-[#09090b] border border-slate-205 dark:border-white/10 rounded-2xl w-full max-w-sm max-h-[92dvh] overflow-y-auto p-4 sm:p-5 relative z-10 space-y-4 font-sans"
             >
               <div className="space-y-2 text-center py-2">
                 <span className="w-12 h-12 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center mx-auto mb-3">
@@ -923,7 +928,8 @@ export default function PostsPage({
                 </button>
               </div>
             </motion.div>
-          </div>
+          </div>,
+          document.body
         )}
       </AnimatePresence>
 

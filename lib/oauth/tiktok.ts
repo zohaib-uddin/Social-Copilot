@@ -193,6 +193,29 @@ export async function handleCallback(code: string, state: string, userId: string
     const id = `sa_${userId}_tiktok_${platformAccountId}`;
 
     // 4. Save/update to Database
+    let totalViewCount = 0;
+    if (scopesList.some((s: string) => s.trim() === 'video.list')) {
+      try {
+        const listRes = await fetch('https://open.tiktokapis.com/v2/video/list/?fields=id,view_count', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${access_token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ max_count: 20 }),
+        });
+        if (listRes.ok) {
+          const listJson = await listRes.json();
+          const videos = listJson?.data?.videos;
+          if (Array.isArray(videos)) {
+            totalViewCount = videos.reduce((sum: number, v: any) => sum + (Number(v.view_count) || 0), 0);
+          }
+        }
+      } catch (vErr) {
+        console.warn('[TikTok OAuth] Optional video.list view count fetch skipped:', vErr);
+      }
+    }
+
     const matchedAccount = {
       id,
       userId,
@@ -206,12 +229,14 @@ export async function handleCallback(code: string, state: string, userId: string
       expiresAt,
       isConnected: true,
       scopes: scopesList,
+      customUrl: accountName ? `@${accountName.replace(/^@/, '')}` : null,
       bio,
       isVerified,
       followingCount,
       followersCount,
       likesCount,
       videoCount: String(videoCount),
+      viewCount: String(totalViewCount),
       profileDeepLink,
     };
 
@@ -229,12 +254,14 @@ export async function handleCallback(code: string, state: string, userId: string
           expiresAt,
           isConnected: true,
           scopes: scopesList,
+          customUrl: accountName ? `@${accountName.replace(/^@/, '')}` : null,
           bio,
           isVerified,
           followingCount,
           followersCount,
           likesCount,
           videoCount: String(videoCount),
+          ...(totalViewCount > 0 ? { viewCount: String(totalViewCount) } : {}),
           profileDeepLink,
         },
       });
@@ -362,11 +389,37 @@ export async function refreshAccountStats(accountId: string): Promise<any> {
   const videoCount = typeof user.video_count === 'number' ? user.video_count : parseInt(user.video_count || '0', 10);
   const profileDeepLink = user.profile_deep_link || account.profileDeepLink;
 
+  // Safely attempt real video views aggregation when video.list scope is permitted
+  let totalViewCount = parseInt(account.viewCount || '0', 10) || 0;
+  const hasVideoListScope = Array.isArray(account.scopes) && account.scopes.some((s) => s.trim() === 'video.list');
+  if (hasVideoListScope) {
+    try {
+      const listRes = await fetch('https://open.tiktokapis.com/v2/video/list/?fields=id,view_count', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ max_count: 20 }),
+      });
+      if (listRes.ok) {
+        const listJson = await listRes.json();
+        const videos = listJson?.data?.videos;
+        if (Array.isArray(videos)) {
+          totalViewCount = videos.reduce((sum: number, v: any) => sum + (Number(v.view_count) || 0), 0);
+        }
+      }
+    } catch (vErr) {
+      console.warn('[TikTok Stats Refresh] Optional video.list view fetch skipped:', vErr);
+    }
+  }
+
   await db
     .update(socialAccounts)
     .set({
       accountName,
       displayName,
+      customUrl: accountName ? `@${accountName.replace(/^@/, '')}` : account.customUrl,
       avatarUrl,
       bio,
       isVerified,
@@ -374,6 +427,7 @@ export async function refreshAccountStats(accountId: string): Promise<any> {
       followersCount,
       likesCount,
       videoCount: String(videoCount),
+      viewCount: String(totalViewCount),
       profileDeepLink,
     })
     .where(eq(socialAccounts.id, accountId));
@@ -389,6 +443,7 @@ export async function refreshAccountStats(accountId: string): Promise<any> {
     followersCount,
     likesCount,
     videoCount,
+    viewCount: totalViewCount,
     profileDeepLink,
   };
 }

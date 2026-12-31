@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Suspense } from 'react';
-import { SignIn } from '@clerk/clerk-react';
+import { SignIn } from '@clerk/react';
 import { motion } from 'motion/react';
 import { Sparkles, Loader2, AlertCircle } from 'lucide-react';
 
@@ -116,7 +116,10 @@ export default function SignInPage() {
             <SignIn 
               path="/sign-in" 
               routing="path"
-              signUpUrl="/sign-up" 
+              signUpUrl="/sign-up"
+              fallbackRedirectUrl="/dashboard"
+              forceRedirectUrl="/dashboard"
+              signUpFallbackRedirectUrl="/dashboard"
               appearance={{
                 elements: {
                   rootBox: "mx-auto shadow-2xl rounded-3xl border border-slate-200/50 dark:border-white/10 overflow-hidden",
