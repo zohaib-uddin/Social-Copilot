@@ -92,7 +92,14 @@ export async function publishInstagramPost(
     }
 
     let absoluteMediaUrl = getAbsoluteMediaUrl(mediaUrl);
-    const isVideo = absoluteMediaUrl.toLowerCase().match(/\.(mp4|mov|webm|m4v|avi|mkv)$/i) || postType === 'video' || postType === 'reel';
+    const normalizedTypeCheck = (postType || '').toLowerCase();
+    const isVideo =
+      /\.(mp4|mov|webm|m4v|avi|mkv)(?:\?|$)/i.test(absoluteMediaUrl) ||
+      absoluteMediaUrl.includes('/video/upload/') ||
+      normalizedTypeCheck === 'video' ||
+      normalizedTypeCheck === 'reel' ||
+      normalizedTypeCheck === 'short' ||
+      normalizedTypeCheck === 'video_post';
 
     if (isVideo && mediaUrl && (mediaUrl.startsWith('/') || mediaUrl.startsWith('public') || !mediaUrl.startsWith('http'))) {
       console.log(`[Instagram Video Publish] Staged local video detected: ${mediaUrl}. Uploading to Cloudinary first...`);

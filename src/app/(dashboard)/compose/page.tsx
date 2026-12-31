@@ -723,9 +723,12 @@ export default function ComposePage() {
         throw new Error(errMsg);
       }
 
+      const resultData = await res.json().catch(() => ({}));
       const successLabel = isScheduled
         ? `Post successfully scheduled for ${scheduleDate} at ${scheduleTime}!`
-        : 'SaaS Post successfully dispatched to all chosen platforms!';
+        : resultData?.dispatchMode === 'direct_fallback'
+          ? 'Post saved! Publishing directly to selected platforms in the background — check All Posts shortly.'
+          : 'SaaS Post successfully dispatched to all chosen platforms!';
 
       toast.success(successLabel, { id: toastId });
 

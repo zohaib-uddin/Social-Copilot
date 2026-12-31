@@ -221,10 +221,376 @@ export async function getOrRefreshAccessToken(
  * Triggered by: "post.publish"
  * Handles step-by-step target resolution, refreshes credentials, posts, and synchronizes DB.
  */
+/**
+ * Publishes a single post_target row directly to its connected social platform API.
+ * Used both by Inngest step execution and by the direct Node.js fallback publisher.
+ */
+export async function publishSinglePostTarget(post: any, target: any) {
+  const postId = post.id;
+
+  // 1. Resolve and lookup connected social account for this target
+  let targetAccount = null;
+
+  // A. Try matching directly by specific target id (e.g. sa_xxxxx) or target account record platformAccountId
+  const matchedDbAccts = await db
+    .select()
+    .from(socialAccounts)
+    .where(
+      and(
+        eq(socialAccounts.id, target.platform),
+        eq(socialAccounts.isConnected, true)
+      )
+    );
+
+  if (matchedDbAccts.length > 0) {
+    targetAccount = matchedDbAccts[0];
+  } else {
+    // B. Fallback to generic platform lookup (e.g. 'facebook' or 'instagram' as platform string)
+    const fallbackDbAccts = await db
+      .select()
+      .from(socialAccounts)
+      .where(
+        and(
+          eq(socialAccounts.userId, post.userId),
+          eq(socialAccounts.platform, target.platform),
+          eq(socialAccounts.isConnected, true)
+        )
+      );
+    if (fallbackDbAccts.length > 0) {
+      targetAccount = fallbackDbAccts[0];
+    }
+  }
+
+  if (!targetAccount) {
+    await db
+      .update(postTargets)
+      .set({ status: 'failed' })
+      .where(eq(postTargets.id, target.id));
+    return { success: false, error: `Destination account for target ${target.platform} could not be resolved.` };
+  }
+
+  const activePlatform = targetAccount.platform as 'twitter' | 'youtube' | 'instagram' | 'linkedin' | 'tiktok' | 'facebook' | 'facebook_profile';
+  const platformAccountId = targetAccount.platformAccountId;
+
+  // 2. Resolve and rotate tokens safely
+  const accessToken = await getOrRefreshAccessToken(post.userId, activePlatform, targetAccount.id);
+  if (!accessToken) {
+    await db
+      .update(postTargets)
+      .set({ status: 'failed' })
+      .where(eq(postTargets.id, target.id));
+    return { success: false, error: 'Unauthorized: No active connected account found or refresh failed.' };
+  }
+
+  // 3. Perform publishing request based on target channel specifications
+  try {
+    if (activePlatform === 'twitter') {
+      console.log(`[Publish Job] Disbursing Tweet to Twitter/X for postId: ${postId}`);
+      const tweetResult = await publishTweet(accessToken, post.content);
+
+      if (tweetResult.success && tweetResult.platformPostId) {
+        await db
+          .update(postTargets)
+          .set({
+            status: 'success',
+            platformPostId: tweetResult.platformPostId,
+          })
+          .where(eq(postTargets.id, target.id));
+        return { success: true, platformPostId: tweetResult.platformPostId };
+      } else {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: tweetResult.error || 'Failed to dispatch Tweet.' };
+      }
+    }
+
+    if (activePlatform === 'youtube') {
+      console.log(`[Publish Job] Routing YouTube publish based on postType "${post.postType}" for postId: ${postId}`);
+
+      let videoResult;
+      let title = post.content.split('\n')[0] || 'YouTube Video';
+      let desc = post.content.split('\n').slice(1).join('\n') || '';
+      let tags: string[] = [];
+      let categoryId = '22';
+      let privacyStatus: 'public' | 'unlisted' | 'private' = 'public';
+
+      if (post.metadataJson) {
+        try {
+          const m = typeof post.metadataJson === 'string'
+            ? JSON.parse(post.metadataJson)
+            : (post.metadataJson as any);
+          if (m) {
+            if (m.title) title = m.title;
+            if (m.description) desc = m.description;
+            if (Array.isArray(m.tags)) tags = m.tags;
+            if (typeof m.categoryId === 'string') categoryId = m.categoryId;
+            if (typeof m.privacyStatus === 'string') privacyStatus = m.privacyStatus as any;
+          }
+        } catch (e) {
+          console.warn('Failed to parse metadataJson:', e);
+        }
+      }
+
+      const lowerMedia = (post.mediaUrl || '').toLowerCase();
+      const isImageMedia = /\.(png|jpg|jpeg|webp|gif|svg)(?:\?|$)/i.test(lowerMedia);
+      const isVideoMedia =
+        !isImageMedia &&
+        (/\.(mp4|mov|webm|m4v|avi|mkv)(?:\?|$)/i.test(lowerMedia) ||
+          lowerMedia.includes('/video/upload/') ||
+          post.postType === 'short' ||
+          post.postType === 'video' ||
+          post.postType === 'video_post' ||
+          post.postType === 'reel');
+
+      const isCommunityOrNonVideo =
+        post.postType === 'community' ||
+        post.postType === 'community_post' ||
+        post.postType === 'text_post' ||
+        post.postType === 'post' ||
+        !post.mediaUrl ||
+        isImageMedia ||
+        !isVideoMedia;
+
+      if (isCommunityOrNonVideo) {
+        videoResult = await publishYouTubeCommunityPost(accessToken, post.content, post.mediaUrl || undefined);
+      } else if (post.postType === 'short' || (post.postType === 'video_post' && (post.videoDuration || 0) <= 60)) {
+        if (!post.mediaUrl) {
+          videoResult = { success: false, error: 'Media URL is strictly required to publish a YouTube Short.' };
+        } else {
+          videoResult = await publishYouTubeShort(accessToken, post.mediaUrl, title, desc, tags);
+        }
+      } else {
+        // Default to 'video'
+        if (!post.mediaUrl) {
+          videoResult = { success: false, error: 'A video media file is required to publish a YouTube Video.' };
+        } else {
+          videoResult = await publishYouTubeLongVideo(
+            accessToken,
+            post.mediaUrl,
+            title,
+            desc,
+            tags,
+            categoryId,
+            privacyStatus
+          );
+        }
+      }
+
+      if (videoResult.success && (videoResult.platformPostId || videoResult.videoId || videoResult.postId)) {
+        const pid = videoResult.platformPostId || videoResult.videoId || videoResult.postId || '';
+        await db
+          .update(postTargets)
+          .set({
+            status: 'success',
+            platformPostId: pid,
+          })
+          .where(eq(postTargets.id, target.id));
+        return { success: true, platformPostId: pid };
+      } else {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: videoResult.error || 'Failed to dispatch YouTube response.' };
+      }
+    }
+
+    if (activePlatform === 'facebook') {
+      console.log(`[Publish Job] Disbursing Page Post to Facebook for postId: ${postId}`);
+      const fbResult = await publishFacebookPost(post.userId, platformAccountId, post.content, post.mediaUrl, post.postType);
+
+      if (fbResult.success && fbResult.platformPostId) {
+        await db
+          .update(postTargets)
+          .set({
+            status: 'success',
+            platformPostId: fbResult.platformPostId,
+          })
+          .where(eq(postTargets.id, target.id));
+        return { success: true, platformPostId: fbResult.platformPostId };
+      } else {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: fbResult.error || 'Failed to dispatch Facebook post.' };
+      }
+    }
+
+    if (activePlatform === 'facebook_profile') {
+      console.log(`[Publish Job] Disbursing Profile Post to Facebook Profile for postId: ${postId}`);
+      const fbResult = await publishFacebookProfilePost(post.userId, platformAccountId, post.content, post.mediaUrl, post.postType);
+
+      if (fbResult.success && fbResult.platformPostId) {
+        await db
+          .update(postTargets)
+          .set({
+            status: 'success',
+            platformPostId: fbResult.platformPostId,
+          })
+          .where(eq(postTargets.id, target.id));
+        return { success: true, platformPostId: fbResult.platformPostId };
+      } else {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: fbResult.error || 'Failed to dispatch Facebook profile post.' };
+      }
+    }
+
+    if (activePlatform === 'instagram') {
+      console.log(`[Publish Job] Disbursing Post to Instagram for postId: ${postId}`);
+      const igResult = await publishInstagramPost(post.userId, platformAccountId, post.content, post.mediaUrl, post.postType);
+
+      if (igResult.success && igResult.platformPostId) {
+        await db
+          .update(postTargets)
+          .set({
+            status: 'success',
+            platformPostId: igResult.platformPostId,
+          })
+          .where(eq(postTargets.id, target.id));
+        return { success: true, platformPostId: igResult.platformPostId };
+      } else {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: igResult.error || 'Failed to dispatch Instagram post.' };
+      }
+    }
+
+    if (activePlatform === 'tiktok') {
+      console.log(`[Publish Job] Disbursing Post to TikTok for postId: ${postId}`);
+      if (!post.mediaUrl) {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: 'TikTok only supports video publishes. Missing mediaUrl.' };
+      }
+
+      const privacyLevel = (post.metadataJson as any)?.privacy_level || 'PUBLIC_TO_EVERYONE';
+      const disableDuet = (post.metadataJson as any)?.disable_duet ?? false;
+      const disableComment = (post.metadataJson as any)?.disable_comment ?? false;
+      const disableStitch = (post.metadataJson as any)?.disable_stitch ?? false;
+      const videoCoverTimestampMs = (post.metadataJson as any)?.video_cover_timestamp_ms ?? 1000;
+
+      const tkResult = await publishTikTokVideo(
+        accessToken,
+        post.mediaUrl,
+        post.content ? post.content.substring(0, 150) : 'Video Post',
+        post.content || '',
+        privacyLevel,
+        {
+          disableDuet,
+          disableComment,
+          disableStitch,
+          videoCoverTimestampMs,
+        }
+      );
+
+      if (tkResult.success && tkResult.platformPostId) {
+        await db
+          .update(postTargets)
+          .set({
+            status: 'success',
+            platformPostId: tkResult.platformPostId,
+          })
+          .where(eq(postTargets.id, target.id));
+        return { success: true, platformPostId: tkResult.platformPostId };
+      } else {
+        await db
+          .update(postTargets)
+          .set({ status: 'failed' })
+          .where(eq(postTargets.id, target.id));
+        return { success: false, error: tkResult.error || 'Failed to dispatch TikTok video publish.' };
+      }
+    }
+
+    return { success: false, error: 'Platform integration not recognized.' };
+  } catch (targetErr: any) {
+    console.error(`[Publish Target Error] postId=${postId} platform=${activePlatform}:`, targetErr?.cause?.message || targetErr?.message || targetErr);
+    await db
+      .update(postTargets)
+      .set({ status: 'failed' })
+      .where(eq(postTargets.id, target.id));
+    return { success: false, error: targetErr?.message || 'Unexpected platform publish error.' };
+  }
+}
+
+/**
+ * Consolidates ultimate campaign status from all post_targets rows.
+ */
+export async function consolidatePostOutcome(postId: string) {
+  const allTargetsOfPost = await db
+    .select()
+    .from(postTargets)
+    .where(eq(postTargets.postId, postId));
+
+  const totalTargets = allTargetsOfPost.length;
+  const successCount = allTargetsOfPost.filter((t) => t.status === 'success').length;
+  const failedCount = allTargetsOfPost.filter((t) => t.status === 'failed').length;
+
+  console.log(`[Campaign Outcome Evaluator] Post ID: ${postId} | Targets: ${totalTargets} | Successes: ${successCount} | Failures: ${failedCount}`);
+
+  if (successCount > 0) {
+    await db
+      .update(posts)
+      .set({ status: 'published', publishedAt: new Date() })
+      .where(eq(posts.id, postId));
+  } else {
+    await db
+      .update(posts)
+      .set({ status: 'failed' })
+      .where(eq(posts.id, postId));
+  }
+
+  return { totalTargets, successCount, failedCount };
+}
+
+/**
+ * Direct in-process publishing executor used when Inngest Cloud/Dev is unconfigured or unreachable
+ * (for example, on Hostinger before Inngest Cloud keys are synced).
+ */
+export async function executePublishPostDirect(postId: string) {
+  console.log(`[Direct Publish] Starting in-process publishing for postId: ${postId}`);
+
+  const postRows = await db.select().from(posts).where(eq(posts.id, postId));
+  if (postRows.length === 0) {
+    console.warn(`[Direct Publish] Post ${postId} does not exist in database.`);
+    return { success: false, reason: 'Post not found.' };
+  }
+
+  const targetRows = await db
+    .select()
+    .from(postTargets)
+    .where(and(eq(postTargets.postId, postId), eq(postTargets.status, 'pending')));
+
+  if (targetRows.length === 0) {
+    console.log(`[Direct Publish] Post ${postId} has no pending targets queued.`);
+    return { success: true, reason: 'No pending targets.' };
+  }
+
+  const post = postRows[0];
+  const results = [];
+  for (const target of targetRows) {
+    const res = await publishSinglePostTarget(post, target);
+    console.log(`[Direct Publish] Target ${target.platform} finished:`, res);
+    results.push({ targetId: target.id, platform: target.platform, ...res });
+  }
+
+  const outcome = await consolidatePostOutcome(postId);
+  return { success: outcome.successCount > 0, outcome, results };
+}
+
 export const publishPost = inngest.createFunction(
-  { 
-    id: 'publish-post', 
-    name: 'Publish Social Media Post', 
+  {
+    id: 'publish-post',
+    name: 'Publish Social Media Post',
     retries: 3,
     triggers: [{ event: 'post.publish' }]
   },
@@ -265,308 +631,13 @@ export const publishPost = inngest.createFunction(
     for (let index = 0; index < targets.length; index++) {
       const target = targets[index];
       await step.run(`process-target-stepid-${index}`, async () => {
-        // 1. Resolve and lookup connected social account for this target
-        let targetAccount = null;
-
-        // A. Try matching directly by specific target id (e.g. sa_xxxxx) or target account record platformAccountId
-        const matchedDbAccts = await db
-          .select()
-          .from(socialAccounts)
-          .where(
-            and(
-              eq(socialAccounts.id, target.platform),
-              eq(socialAccounts.isConnected, true)
-            )
-          );
-
-        if (matchedDbAccts.length > 0) {
-          targetAccount = matchedDbAccts[0];
-        } else {
-          // B. Fallback to generic platform lookup (e.g. 'facebook' or 'instagram' as platform string)
-          const fallbackDbAccts = await db
-            .select()
-            .from(socialAccounts)
-            .where(
-              and(
-                eq(socialAccounts.userId, post.userId),
-                eq(socialAccounts.platform, target.platform),
-                eq(socialAccounts.isConnected, true)
-              )
-            );
-          if (fallbackDbAccts.length > 0) {
-            targetAccount = fallbackDbAccts[0];
-          }
-        }
-
-        if (!targetAccount) {
-          await db
-            .update(postTargets)
-            .set({ status: 'failed' })
-            .where(eq(postTargets.id, target.id));
-          return { success: false, error: `Destination account for target ${target.platform} could not be resolved.` };
-        }
-
-        const activePlatform = targetAccount.platform as 'twitter' | 'youtube' | 'instagram' | 'linkedin' | 'tiktok' | 'facebook' | 'facebook_profile';
-        const platformAccountId = targetAccount.platformAccountId;
-        
-        // 2. Resolve and rotate tokens safely
-        const accessToken = await getOrRefreshAccessToken(post.userId, activePlatform, targetAccount.id);
-        if (!accessToken) {
-          await db
-            .update(postTargets)
-            .set({ status: 'failed' })
-            .where(eq(postTargets.id, target.id));
-          return { success: false, error: 'Unauthorized: No active connected account found or refresh failed.' };
-        }
-
-        // 3. Perform publishing request based on target channel specifications
-        if (activePlatform === 'twitter') {
-          console.log(`[Publish Job] Disbursing Tweet to Twitter/X for postId: ${postId}`);
-          const tweetResult = await publishTweet(accessToken, post.content);
-          
-          if (tweetResult.success && tweetResult.platformPostId) {
-            await db
-              .update(postTargets)
-              .set({
-                status: 'success',
-                platformPostId: tweetResult.platformPostId,
-              })
-              .where(eq(postTargets.id, target.id));
-            return { success: true, platformPostId: tweetResult.platformPostId };
-          } else {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: tweetResult.error || 'Failed to dispatch Tweet.' };
-          }
-        } 
-        
-        if (activePlatform === 'youtube') {
-          console.log(`[Publish Job] Routing YouTube publish based on postType "${post.postType}" for postId: ${postId}`);
-          
-          let videoResult;
-          let title = post.content.split('\n')[0] || 'YouTube Video';
-          let desc = post.content.split('\n').slice(1).join('\n') || '';
-          let tags: string[] = [];
-          let categoryId = '22';
-          let privacyStatus: 'public' | 'unlisted' | 'private' = 'public';
-
-          if (post.metadataJson) {
-            try {
-              const m = typeof post.metadataJson === 'string'
-                ? JSON.parse(post.metadataJson)
-                : (post.metadataJson as any);
-              if (m) {
-                if (m.title) title = m.title;
-                if (m.description) desc = m.description;
-                if (Array.isArray(m.tags)) tags = m.tags;
-                if (typeof m.categoryId === 'string') categoryId = m.categoryId;
-                if (typeof m.privacyStatus === 'string') privacyStatus = m.privacyStatus as any;
-              }
-            } catch (e) {
-              console.warn('Failed to parse metadataJson:', e);
-            }
-          }
-
-          const isCommunityOrNonVideo = 
-            post.postType === 'community' || 
-            post.postType === 'community_post' || 
-            post.postType === 'text_post' ||
-            post.postType === 'post' ||
-            !post.mediaUrl || 
-            post.mediaUrl.toLowerCase().match(/\.(png|jpg|jpeg|webp|gif|svg)$/i) || 
-            !post.mediaUrl.toLowerCase().match(/\.(mp4|mov|webm|m4v|avi|mkv)$/i);
-
-          if (isCommunityOrNonVideo) {
-            videoResult = await publishYouTubeCommunityPost(accessToken, post.content, post.mediaUrl || undefined);
-          } else if (post.postType === 'short') {
-            if (!post.mediaUrl) {
-              videoResult = { success: false, error: 'Media URL is strictly required to publish a YouTube Short.' };
-            } else {
-              videoResult = await publishYouTubeShort(accessToken, post.mediaUrl, title, desc, tags);
-            }
-          } else {
-            // Default to 'video'
-            if (!post.mediaUrl) {
-              videoResult = { success: false, error: 'A video media file is required to publish a YouTube Video.' };
-            } else {
-              videoResult = await publishYouTubeLongVideo(
-                accessToken,
-                post.mediaUrl,
-                title,
-                desc,
-                tags,
-                categoryId,
-                privacyStatus
-              );
-            }
-          }
-          
-          if (videoResult.success && (videoResult.platformPostId || videoResult.videoId || videoResult.postId)) {
-            const pid = videoResult.platformPostId || videoResult.videoId || videoResult.postId || '';
-            await db
-              .update(postTargets)
-              .set({
-                status: 'success',
-                platformPostId: pid,
-              })
-              .where(eq(postTargets.id, target.id));
-            return { success: true, platformPostId: pid };
-          } else {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: videoResult.error || 'Failed to dispatch YouTube response.' };
-          }
-        }
-
-        if (activePlatform === 'facebook') {
-          console.log(`[Publish Job] Disbursing Page Post to Facebook for postId: ${postId}`);
-          const fbResult = await publishFacebookPost(post.userId, platformAccountId, post.content, post.mediaUrl, post.postType);
-
-          if (fbResult.success && fbResult.platformPostId) {
-            await db
-              .update(postTargets)
-              .set({
-                status: 'success',
-                platformPostId: fbResult.platformPostId,
-              })
-              .where(eq(postTargets.id, target.id));
-            return { success: true, platformPostId: fbResult.platformPostId };
-          } else {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: fbResult.error || 'Failed to dispatch Facebook post.' };
-          }
-        }
-
-        if (activePlatform === 'facebook_profile') {
-          console.log(`[Publish Job] Disbursing Profile Post to Facebook Profile for postId: ${postId}`);
-          const fbResult = await publishFacebookProfilePost(post.userId, platformAccountId, post.content, post.mediaUrl, post.postType);
-
-          if (fbResult.success && fbResult.platformPostId) {
-            await db
-              .update(postTargets)
-              .set({
-                status: 'success',
-                platformPostId: fbResult.platformPostId,
-              })
-              .where(eq(postTargets.id, target.id));
-            return { success: true, platformPostId: fbResult.platformPostId };
-          } else {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: fbResult.error || 'Failed to dispatch Facebook profile post.' };
-          }
-        }
-
-        if (activePlatform === 'instagram') {
-          console.log(`[Publish Job] Disbursing Post to Instagram for postId: ${postId}`);
-          const igResult = await publishInstagramPost(post.userId, platformAccountId, post.content, post.mediaUrl, post.postType);
-
-          if (igResult.success && igResult.platformPostId) {
-            await db
-              .update(postTargets)
-              .set({
-                status: 'success',
-                platformPostId: igResult.platformPostId,
-              })
-              .where(eq(postTargets.id, target.id));
-            return { success: true, platformPostId: igResult.platformPostId };
-          } else {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: igResult.error || 'Failed to dispatch Instagram post.' };
-          }
-        }
-
-        if (activePlatform === 'tiktok') {
-          console.log(`[Publish Job] Disbursing Post to TikTok for postId: ${postId}`);
-          if (!post.mediaUrl) {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: 'TikTok only supports video publishes. Missing mediaUrl.' };
-          }
-
-          const privacyLevel = (post.metadataJson as any)?.privacy_level || 'PUBLIC_TO_EVERYONE';
-          const disableDuet = (post.metadataJson as any)?.disable_duet ?? false;
-          const disableComment = (post.metadataJson as any)?.disable_comment ?? false;
-          const disableStitch = (post.metadataJson as any)?.disable_stitch ?? false;
-          const videoCoverTimestampMs = (post.metadataJson as any)?.video_cover_timestamp_ms ?? 1000;
-
-          const tkResult = await publishTikTokVideo(
-            accessToken,
-            post.mediaUrl,
-            post.content ? post.content.substring(0, 150) : 'Video Post',
-            post.content || '',
-            privacyLevel,
-            {
-              disableDuet,
-              disableComment,
-              disableStitch,
-              videoCoverTimestampMs,
-            }
-          );
-
-          if (tkResult.success && tkResult.platformPostId) {
-            await db
-              .update(postTargets)
-              .set({
-                status: 'success',
-                platformPostId: tkResult.platformPostId,
-              })
-              .where(eq(postTargets.id, target.id));
-            return { success: true, platformPostId: tkResult.platformPostId };
-          } else {
-            await db
-              .update(postTargets)
-              .set({ status: 'failed' })
-              .where(eq(postTargets.id, target.id));
-            return { success: false, error: tkResult.error || 'Failed to dispatch TikTok video publish.' };
-          }
-        }
-
-        // Catch-all fallback
-        return { success: false, error: 'Platform integration not recognized.' };
+        return await publishSinglePostTarget(post, target);
       });
     }
 
     // Part C: Consolidate ultimate campaign success values
     await step.run('evaluate-campaign-outcomes-v2', async () => {
-      const allTargetsOfPost = await db
-        .select()
-        .from(postTargets)
-        .where(eq(postTargets.postId, postId));
-
-      const totalTargets = allTargetsOfPost.length;
-      const successCount = allTargetsOfPost.filter((t) => t.status === 'success').length;
-      const failedCount = allTargetsOfPost.filter((t) => t.status === 'failed').length;
-
-      console.log(`[Campaign Outcome Evaluator] Post ID: ${postId} | Targets: ${totalTargets} | Successes: ${successCount} | Failures: ${failedCount}`);
-
-      if (successCount > 0) {
-        // If at least one platform succeeds, change status directly to 'published'
-        await db
-          .update(posts)
-          .set({ status: 'published', publishedAt: new Date() })
-          .where(eq(posts.id, postId));
-      } else {
-        // If everything failed or is empty
-        await db
-          .update(posts)
-          .set({ status: 'failed' })
-          .where(eq(posts.id, postId));
-      }
+      await consolidatePostOutcome(postId);
     });
 
     return { success: true };
