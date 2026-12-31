@@ -1,343 +1,300 @@
-# Social Copilot — Complete Setup Guide (Roman Urdu)
+# Social Copilot
 
-Yeh guide aapko **zero se** apni **nayi Gmail** ke sath **Social Copilot** ka poora setup karne mein help karegi — Neon Database, Clerk, Inngest, Cloudinary, ImageKit, YouTube, Meta (Facebook + Instagram Business), LinkedIn, TikTok Sandbox, aur Cloudflare Tunnel / HTTPS URL sab kuch step-by-step.
+A full-stack social media scheduling, publishing, analytics, and automated comment-reply platform built for **AI Easy to Remember**.
 
-> **Security Warning:** Jo purani `.env` keys chat mein paste hui thin (Neon DB URL, Clerk secret, YouTube/Meta/TikTok secrets, Cloudinary/ImageKit private keys, Graph API tokens), unhein **kabhi reuse na karein**. Nayi Gmail par saari keys dobara generate/rotate karke sirf local `.env` mein rakhein.
+Manage multiple social channels from one dashboard — create and schedule posts, upload permanent cloud media, track real engagement metrics, and set up keyword or AI-assisted auto-replies across connected platforms.
 
----
-
-## 1. Pehle Jo Errors Aa Rahe Thay — Unka Fix
-
-### Error A: `Failed to resolve import "three" from "src/components/3d/CoffeeScene3D.tsx"`
-- **Wajah:** `src/App.tsx` aur `src/index.css` mein ghalti se ek unrelated 3D Coffee demo app aa gaya tha jo `three` package mang raha tha.
-- **Fix (Already Done):** `src/App.tsx` aur `src/index.css` ko asli **Social Copilot** app ke sath restore kar diya gaya hai aur unused 3D coffee files delete kar di gayi hain. Ab `localhost:3000` par seedha Social Copilot khulega.
-
-### Error B: `injected env (0) from .env` (`npm run dev`)
-- **Wajah:** Purana script `tsx --env-file=.env server.ts` tha. Node.js ka `--env-file=.env` variables ko `server.ts` start hone se pehle hi inject kar deta hai, is liye jab baad mein `dotenv.config()` chalta hai to woh `injected env (0) from .env` dikhata hai (ya phir `.env` khali / `.env.txt` hoti hai).
-- **Fix:**
-  1. Project root mein `.env.example` ko copy karke exact naam `.env` rakhein:
-     ```cmd
-     copy .env.example .env
-     ```
-  2. File ko VS Code mein khol kar sab nayi keys bharein (bina extra spaces ke).
-  3. `package.json` update kar diya gaya hai (`tsx server.ts`), taake `dotenv` cleanly load kare aur agar `.env` temporary missing bhi ho to server crash na ho.
-  4. `lib/db/index.ts` ko safe bana diya gaya hai: agar `DATABASE_URL` na ho to warning de kar app boot ho jati hai.
-
-### Error C: `Inngest CLI binary not found. This happened because install scripts were skipped.`
-- **Wajah:** Windows par `npx` cache mein Inngest ka binary postinstall script skip hone ki wajah se download nahi hua.
-- **Fix (Is command se run karein):**
-  ```cmd
-  npm run inngest
-  ```
-  Ya direct CMD mein:
-  ```cmd
-  npx --ignore-scripts=false inngest-cli@latest dev -u http://localhost:3000/api/inngest
-  ```
-  Agar phir bhi error aaye to purana npx cache delete karke dubara chalayein:
-  ```cmd
-  rmdir /s /q "%LocalAppData%\npm-cache\_npx"
-  npx --ignore-scripts=false inngest-cli@latest dev -u http://localhost:3000/api/inngest
-  ```
-  Inngest Dev Dashboard khulega: `http://localhost:8288`
-
-### Error D: `npx cloudflared tunnel --url http://localhost:3000` (`context deadline exceeded`)
-- **Wajah:** Aapka ISP/network/firewall `api.trycloudflare.com` (account-less Quick Tunnel) ko block ya timeout kar raha hai.
-- **Fix Options (Koi bhi ek use karein):**
-
-  **Option 1 — Cloudflare Quick Tunnel HTTP/2 flag ke sath:**
-  ```cmd
-  winget install --id Cloudflare.cloudflared
-  cloudflared tunnel --protocol http2 --url http://localhost:3000
-  ```
-  *(DNS ko `1.1.1.1` ya `8.8.8.8` par set karne se bhi timeout aksar fix ho jata hai.)*
-
-  **Option 2 — Cloudflare Named Tunnel (Free Account — BEST & Permanent HTTPS URL):**
-  1. [https://dash.cloudflare.com](https://dash.cloudflare.com) par nayi Gmail se free account banayein.
-  2. Agar domain hai to add karein, warna Zero Trust → **Networks** → **Tunnels** → **Create a tunnel** (`Cloudflared`) → Windows command copy karke run karein.
-  3. **Public Hostname** mein apna subdomain lagayein → Service: `http://localhost:3000`.
-  4. Is se URL kabhi change nahi hoga (TikTok / Meta / YouTube ke liye best hai!).
-
-  **Option 3 — ngrok (Quick Alternative agar Cloudflare network timeout kare):**
-  1. [https://dashboard.ngrok.com](https://dashboard.ngrok.com) par free account banayein → Authtoken copy karein.
-  2. Run karein:
-     ```cmd
-     winget install Ngrok.Ngrok
-     ngrok config add-authtoken YOUR_TOKEN
-     ngrok http 3000
-     ```
-  3. Jo `https://xxxx.ngrok-free.dev` link mile usay `.env` mein paste karein.
-
-  **Option 4 — Localtunnel (Bina account):**
-  ```cmd
-  npx localtunnel --port 3000
-  ```
-
-  **Option 5 — VS Code Dev Tunnels (Built-in & Reliable):**
-  1. VS Code mein **Ports** tab kholein → **Forward a Port** → `3000`.
-  2. Right click → **Port Visibility** → **Public**.
-  3. Jo `https://xxxx.devtunnels.ms` URL mile usay use karein.
-
-  > **CRITICAL:** Jab bhi aapko HTTPS URL mile, `.env` mein **dono** update karein (aakhir mein `/` mat lagayein):
-  > ```env
-  > APP_URL=https://AAPKA-TUNNEL-URL
-  > NEXT_PUBLIC_APP_URL=https://AAPKA-TUNNEL-URL
-  > ```
-  > Aur is project mein TikTok OAuth ka purana hardcoded ngrok URL **hata diya gaya hai** (`lib/oauth/tiktok.ts` ab automatically `.env` ke `NEXT_PUBLIC_APP_URL` / `APP_URL` se callback banata hai!).
+- **Live Demo:** https://serene-green-mosquito-40.hostingersite.com
+- **GitHub Repository:** https://github.com/zohaib-uddin/Social-Copilot
 
 ---
 
-## 2. Step-by-Step Nayi Gmail Par Sara Setup
+## Table of Contents
 
-### Step 1: `ENCRYPTION_KEY` Generate Karein
-Terminal mein yeh command run karein:
-```cmd
+1. [What Social Copilot Does](#what-social-copilot-does)
+2. [Key Features](#key-features)
+3. [Tech Stack & Third-Party Services](#tech-stack--third-party-services)
+4. [Prerequisites](#prerequisites)
+5. [Local Setup (Step-by-Step)](#local-setup-step-by-step)
+6. [Environment Variables (Public vs Private)](#environment-variables-public-vs-private)
+7. [OAuth Redirect & Webhook URLs](#oauth-redirect--webhook-urls)
+8. [Deploying on Hostinger (Node.js + GitHub)](#deploying-on-hostinger-nodejs--github)
+9. [Quick Guide for Team Testers](#quick-guide-for-team-testers)
+10. [Database Tables](#database-tables)
+11. [Current Limitations & Next Steps](#current-limitations--next-steps)
+
+---
+
+## What Social Copilot Does
+
+Businesses and creators normally jump between Facebook, Instagram, YouTube, and TikTok just to upload the same video, check views, and answer basic comments. **Social Copilot** puts those daily tasks into one simple workspace:
+
+- Connect social accounts securely with encrypted OAuth tokens.
+- Upload a video or image once, pick target channels, and publish right away or schedule for later.
+- Automatically scan incoming comments and post keyword-based or AI-generated replies.
+- Keep user accounts protected with Clerk authentication and Neon PostgreSQL sync.
+
+---
+
+## Key Features
+
+- **Multi-Platform Publishing & Scheduling**
+  - Publish immediately or schedule posts for a future date and time (timezone-aware).
+  - Horizontal scrollable **Target Platforms** selector with Left/Right controls.
+  - Built-in **direct in-process publishing fallback** so posts continue publishing even if Inngest Cloud is not yet configured.
+  - Support for **Facebook Pages**, **Instagram Business / Creator**, **YouTube (Shorts, Videos, Community)**, **TikTok (Sandbox / Content Posting API)**, plus **LinkedIn** and **Twitter/X** foundations.
+  - Note: Personal Facebook profiles are intentionally shown as *View Only* on the Compose screen because Meta's Graph API only allows publishing to Facebook Pages.
+
+- **Permanent Cloud Media Handling**
+  - All uploaded images and videos are pushed to **Cloudinary** (chunked upload for larger video files), returning permanent HTTPS URLs that platforms like Instagram and TikTok can read reliably.
+  - Temporary server upload files are cleaned up automatically after cloud transfer.
+  - Automatic video cover thumbnail previews inside All Posts and Dashboard cards.
+
+- **Auto-Comments & Smart Auto-Reply**
+  - Create custom rules targeting specific keywords or welcome messages.
+  - Supports rule-based replies and optional **Gemini AI** generated replies.
+  - Polls comments across connected YouTube, Facebook Page, and Instagram accounts and records reply logs in PostgreSQL.
+
+- **All Posts & Live Analytics**
+  - View, edit, reschedule, retry, or delete posts from one screen.
+  - Responsive Post Detail modal displaying media preview, target statuses, and platform engagement metrics.
+  - Refresh real account stats (followers, views, likes, comments) directly from connected platform APIs.
+
+- **Authentication & Security**
+  - Powered by **Clerk** (email/password and Google SSO).
+  - Automatic session verification and user synchronization with Neon PostgreSQL via Svix webhooks and server-side checks.
+  - OAuth access/refresh tokens are encrypted using **AES-256** (`ENCRYPTION_KEY`) before being stored in the database.
+
+---
+
+## Tech Stack & Third-Party Services
+
+| Category | Tool / Service | Purpose |
+| :--- | :--- | :--- |
+| Frontend | React 19, Vite 6, TypeScript, Tailwind CSS v4, Motion, Recharts, Lucide Icons | Dashboard UI, charts, responsive modals, post previews |
+| Backend | Node.js, Express 4, Multer, esbuild | REST API, OAuth callbacks, file staging, production SPA serving |
+| Database | Neon PostgreSQL + Drizzle ORM | Serverless relational database (10 tables) |
+| Authentication | Clerk + Svix Webhooks | Login, signup, SSO, session security, user lifecycle sync |
+| Background Jobs | Inngest v4 (+ built-in direct fallback) | Queued publishing, scheduled jobs, cron comment monitoring |
+| Cloud Media | Cloudinary (primary), ImageKit (optional image fallback) | Permanent HTTPS media hosting and video thumbnails |
+| AI Replies | Google Gemini API (`@google/genai`) | Optional context-aware auto-replies to comments |
+| Social APIs | Meta Graph API, YouTube Data API v3, TikTok Content Posting API v2, LinkedIn, Twitter/X | OAuth linking, publishing, comments, and analytics |
+| Hosting | Hostinger Node.js Web App (connected via GitHub) | Full-stack live deployment with HTTPS |
+
+---
+
+## Prerequisites
+
+Install these on your computer before running locally:
+
+- **Node.js** `20.x` or `22.x` (includes `npm`)
+- **Git**
+- A free **Neon PostgreSQL** account (https://console.neon.tech)
+- A free **Clerk** account (https://dashboard.clerk.com)
+- A free **Cloudinary** account (https://cloudinary.com)
+- Optional (for testing social logins & AI replies):
+  - **Google Cloud Console** (YouTube Data API v3)
+  - **Meta for Developers** (Facebook Page + Instagram Business/Creator)
+  - **TikTok for Developers** (Sandbox mode)
+  - **Google AI Studio** (Gemini API key)
+  - **Inngest Cloud** (or local Inngest Dev CLI)
+  - **HTTPS Tunnel** for local OAuth callbacks (VS Code Dev Tunnels, Cloudflare Tunnel, or ngrok)
+
+---
+
+## Local Setup (Step-by-Step)
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/zohaib-uddin/Social-Copilot.git
+cd Social-Copilot
+```
+
+### 2. Install dependencies
+
+```bash
+npm install
+```
+
+### 3. Create your `.env` file
+
+Copy the template and fill in your credentials (**never commit `.env` to GitHub**):
+
+- Windows (CMD): `copy .env.example .env`
+- macOS / Linux / Git Bash: `cp .env.example .env`
+
+Generate a 64-character hex encryption key for OAuth tokens:
+
+```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
-Output ko `.env` mein paste karein:
-```env
-ENCRYPTION_KEY=yahan_64_char_hex_paste_karein
+
+Paste the result into `ENCRYPTION_KEY` in `.env`.
+
+### 4. Push the database schema to Neon
+
+Make sure `DATABASE_URL` is set in `.env`, then run:
+
+```bash
+npm run db:push
 ```
 
----
+To inspect tables visually in the browser:
 
-### Step 2: Neon Database (PostgreSQL) — Tables Auto-Create Hongi!
-1. [https://console.neon.tech](https://console.neon.tech) par jayein aur **nayi Gmail** se Sign Up karein.
-2. **Create Project** par click karein → Name: `social-copilot` → Region nearest select karein (e.g. Singapore `ap-southeast-1`).
-3. Project Dashboard par **Connect** button par click karein.
-4. Connection String copy karein (format: `postgresql://neondb_owner:xxxx@ep-xxxx.neon.tech/neondb?sslmode=require`).
-5. `.env` mein paste karein:
-   ```env
-   DATABASE_URL=postgresql://neondb_owner:xxxx@ep-xxxx.neon.tech/neondb?sslmode=require
-   ```
-6. Ab terminal mein Drizzle push chalayein — **saari tables (`users`, `social_accounts`, `posts`, `post_targets`, `auto_reply_rules`, `comment_logs`, `media_assets`, `auto_comment_rules`, `auto_comment_logs`, `auto_comment_settings`) khud ban jayengi!**
-   ```cmd
-   npx drizzle-kit push
-   ```
-   *(Shortcut: `npm run db:push` | Tables dekhne ke liye: `npm run db:studio`)*
+```bash
+npm run db:studio
+```
 
-> **Note:** `drizzle.config.ts` update kar diya gaya hai (`import 'dotenv/config'`) taake `npx drizzle-kit push` hamesha aapki `.env` file properly read kare.
+### 5. Start the application
 
----
+Run the app server (serves both frontend and Express API on port `3000`):
 
-### Step 3: Clerk Authentication
-1. [https://dashboard.clerk.com](https://dashboard.clerk.com) par jayein aur nayi Gmail se account banayein.
-2. **Create Application** → Name: `Social Copilot` → Email + Google enable karein → Create.
-3. **API Keys** page par jayein (left sidebar → **Configure** → **API Keys**).
-4. **Publishable Key** (`pk_test_...`) aur **Secret Key** (`sk_test_...`) copy karein.
-5. `.env` mein paste karein:
-   ```env
-   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="pk_test_..."
-   CLERK_SECRET_KEY="sk_test_..."
-   NEXT_PUBLIC_CLERK_SIGN_IN_URL="/sign-in"
-   NEXT_PUBLIC_CLERK_SIGN_UP_URL="/sign-up"
-   ```
-6. **Clerk Webhook Setup (Users automatically Neon DB mein sync karne ke liye):**
-   - Left sidebar → **Configure** → **Webhooks** → **Add Endpoint**.
-   - Endpoint URL: `https://AAPKA-TUNNEL-URL/api/webhook/clerk`
-   - Events mein tick karein: `user.created`
-   - Create karne ke baad right side par **Signing Secret** (`whsec_...`) copy karein aur `.env` mein paste karein:
-     ```env
-     SVIX_SECRET=whsec_...
-     ```
+```bash
+npm run dev
+```
 
-*(Tip: Jab tak Clerk key nahi dalte, app crash nahi hogi — safe local mode mein khulegi.)*
+Open `http://localhost:3000` in your browser.
+
+### 6. Start Inngest Dev Server (optional for local background jobs)
+
+In a second terminal:
+
+```bash
+npm run inngest
+```
+
+The Inngest local dashboard opens at `http://localhost:8288`. (If skipped, immediate publishing still works via the direct in-process fallback.)
+
+### 7. Start an HTTPS Tunnel (required for local OAuth callbacks)
+
+TikTok and Meta require HTTPS callback URLs. Use any one option:
+
+- **VS Code Dev Tunnels:** Open the *Ports* tab → Forward port `3000` → Set visibility to *Public*.
+- **Cloudflare Tunnel:** `cloudflared tunnel --protocol http2 --url http://localhost:3000`
+- **ngrok:** `ngrok http 3000`
+
+Update `APP_URL`, `NEXT_PUBLIC_APP_URL`, `META_OAUTH_REDIRECT_URI`, and `TIKTOK_REDIRECT_URI` in `.env` with your HTTPS URL (no trailing slash), then restart `npm run dev`.
 
 ---
 
-### Step 4: Inngest (Background Scheduling & Auto-Reply)
-**Local Development ke liye (Free, bina account ke bhi chalta hai):**
-1. `.env` mein rakhein:
-   ```env
-   INNGEST_DEV=1
-   INNGEST_EVENT_KEY=local
-   INNGEST_SIGNING_KEY=
-   ```
-2. `npm run dev` chalane ke baad doosre terminal mein run karein:
-   ```cmd
-   npm run inngest
-   ```
-3. Browser mein [http://localhost:8288](http://localhost:8288) khol kar check karein ke app **`social-copilot`** sync ho gayi hai aur sab functions (`publish-post`, `check-scheduled-posts`, `check-new-comments`, `post-scheduled-replies`, `comment-monitor`, `process-replies`, `schedule-publish-post`) dikh rahe hain.
+## Environment Variables (Public vs Private)
 
-**Agar Inngest Cloud Account use karna ho (Optional / Production ke liye):**
-1. [https://app.inngest.com](https://app.inngest.com) par nayi Gmail se account banayein.
-2. **Manage** → **Event Keys** → **Create Event Key** → copy karke `INNGEST_EVENT_KEY` mein dalein.
-3. **Manage** → **Signing Key** → copy karke `INNGEST_SIGNING_KEY` mein dalein.
-4. Production mein `INNGEST_DEV=0` kar dein aur **Apps** → **Sync New App** mein URL dein: `https://AAPKA-TUNNEL-URL/api/inngest`.
+Never put **Private / Secret** keys in frontend code or commit them to GitHub. Public variables are safe for browser configuration; private variables must stay strictly on the server or in Hostinger Environment Variables.
 
----
-
-### Step 5: Cloudinary (Instagram Reels / Videos Hosting)
-Instagram Graph API local videos directly accept nahi karti — unko public HTTPS URL chahiye hota hai, jo Cloudinary deta hai.
-1. [https://cloudinary.com/users/register_free](https://cloudinary.com/users/register_free) par nayi Gmail se free account banayein.
-2. Dashboard par jayein → **Settings (Gear Icon)** → **API Keys** (ya Home Dashboard par hi dikh jata hai).
-3. Yeh 3 cheezein copy karein:
-   - **Cloud Name** → `CLOUDINARY_CLOUD_NAME`
-   - **API Key** → `CLOUDINARY_API_KEY`
-   - **API Secret** (eye icon / reveal button par click karke) → `CLOUDINARY_API_SECRET`
-4. `.env` mein paste karein:
-   ```env
-   CLOUDINARY_CLOUD_NAME=aapka_cloud_name
-   CLOUDINARY_API_KEY=123456789012345
-   CLOUDINARY_API_SECRET=xxxxxxxxxxxxxxxxxxxx
-   ```
-
----
-
-### Step 6: ImageKit (Optional — Images CDN)
-Agar ImageKit nahi dalenge to images automatically local `public/uploads` mein save ho jayengi.
-1. [https://imagekit.io/registration](https://imagekit.io/registration) par account banayein.
-2. Left menu → **Developer Options** → **API Keys**.
-3. Copy karke `.env` mein paste karein:
-   ```env
-   IMAGEKIT_PUBLIC_KEY=public_...
-   IMAGEKIT_PRIVATE_KEY=private_...
-   IMAGEKIT_URL_ENDPOINT=https://ik.imagekit.io/aapka_id
-   ```
+| Variable | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `NODE_ENV` | Runtime | Yes (Prod) | Set to `production` on Hostinger |
+| `PORT` | Runtime | Yes | Server port (default `3000`) |
+| `APP_URL` | Public URL | Yes | Live domain or tunnel URL (no trailing `/`) |
+| `NEXT_PUBLIC_APP_URL` | Public | Yes | Same URL as `APP_URL` for client links |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Public | Yes | Clerk browser publishable key (`pk_test_...` / `pk_live_...`) |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | Public | Yes | `/sign-in` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | Public | Yes | `/sign-up` |
+| `DATABASE_URL` | Private | Yes | Neon PostgreSQL connection string |
+| `ENCRYPTION_KEY` | Private | Yes | 64-char hex key for AES-256 OAuth token encryption |
+| `CLERK_SECRET_KEY` | Private | Yes | Clerk backend secret key (`sk_test_...` / `sk_live_...`) |
+| `SVIX_SECRET` | Private | Recommended | Clerk webhook signing secret (`whsec_...`) |
+| `CLOUDINARY_CLOUD_NAME` | Public Config | Yes (Videos) | Cloudinary cloud identifier |
+| `CLOUDINARY_API_KEY` | Private | Yes (Videos) | Cloudinary API key |
+| `CLOUDINARY_API_SECRET` | Private | Yes (Videos) | Cloudinary API secret |
+| `IMAGEKIT_PUBLIC_KEY` | Public | Optional | Secondary image CDN public key |
+| `IMAGEKIT_PRIVATE_KEY` | Private | Optional | Secondary image CDN private key |
+| `IMAGEKIT_URL_ENDPOINT` | Public URL | Optional | ImageKit endpoint URL |
+| `GEMINI_API_KEY` | Private | Optional | Enables AI-generated comment auto-replies |
+| `INNGEST_DEV` | Runtime | Yes | `1` for local dev, `0` for Hostinger production |
+| `INNGEST_EVENT_KEY` | Private | Optional (Prod) | Inngest Cloud event key (fallback runs if unset) |
+| `INNGEST_SIGNING_KEY` | Private | Optional (Prod) | Inngest Cloud signing key |
+| `YOUTUBE_CLIENT_ID` | Public Config | For YouTube | Google OAuth Client ID |
+| `YOUTUBE_CLIENT_SECRET` | Private | For YouTube | Google OAuth Client Secret |
+| `FACEBOOK_CLIENT_ID` | Public Config | For Meta | Meta App ID (Facebook Pages + Instagram) |
+| `FACEBOOK_CLIENT_SECRET` | Private | For Meta | Meta App Secret |
+| `META_OAUTH_REDIRECT_URI` | Public URL | For Meta | `https://YOUR-DOMAIN/api/oauth/facebook/callback` |
+| `META_API_VERSION` | Public Config | For Meta | e.g. `v27.0` |
+| `META_OAUTH_SCOPES` | Public Config | For Meta | Granted Meta Graph API permissions |
+| `TIKTOK_CLIENT_ID` | Public Config | For TikTok | TikTok Client Key |
+| `TIKTOK_CLIENT_SECRET` | Private | For TikTok | TikTok Client Secret |
+| `TIKTOK_REDIRECT_URI` | Public URL | For TikTok | `https://YOUR-DOMAIN/api/oauth/tiktok/callback` |
+| `TIKTOK_API_VERSION` | Public Config | For TikTok | `v2` |
+| `LINKEDIN_CLIENT_ID` | Public Config | Optional | LinkedIn OAuth Client ID |
+| `LINKEDIN_CLIENT_SECRET` | Private | Optional | LinkedIn OAuth Client Secret |
+| `TWITTER_CLIENT_ID` | Public Config | Optional | Twitter / X OAuth Client ID |
+| `TWITTER_CLIENT_SECRET` | Private | Optional | Twitter / X OAuth Client Secret |
 
 ---
 
-### Step 7: Gemini API Key (Optional — AI Auto-Reply Comments)
-1. [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey) par nayi Gmail se login karein.
-2. **Create API Key** → copy karein aur `.env` mein paste karein:
-   ```env
-   GEMINI_API_KEY=AIza...
-   ```
+## OAuth Redirect & Webhook URLs
+
+Replace `YOUR-DOMAIN` with your live Hostinger domain (`serene-green-mosquito-40.hostingersite.com`) or your active HTTPS tunnel:
+
+| Integration | Callback / Endpoint URL |
+| :--- | :--- |
+| YouTube (Google Cloud) | `https://YOUR-DOMAIN/api/oauth/youtube/callback` |
+| Facebook Page (Meta) | `https://YOUR-DOMAIN/api/oauth/facebook/callback` |
+| Instagram Business (Meta) | `https://YOUR-DOMAIN/api/oauth/instagram/callback` |
+| TikTok | `https://YOUR-DOMAIN/api/oauth/tiktok/callback` |
+| LinkedIn | `https://YOUR-DOMAIN/api/oauth/linkedin/callback` |
+| Twitter / X | `https://YOUR-DOMAIN/api/oauth/twitter/callback` |
+| Clerk Webhook | `https://YOUR-DOMAIN/api/webhook/clerk` |
+| Inngest Cloud Sync | `https://YOUR-DOMAIN/api/inngest` |
 
 ---
 
-### Step 8: YouTube / Google Cloud Console (OAuth Client ID & Secret)
-1. [https://console.cloud.google.com](https://console.cloud.google.com) par nayi Gmail se login karein.
-2. Upar **Select a Project** → **New Project** → Name: `Social Copilot` → **Create**.
-3. Left menu → **APIs & Services** → **Library**.
-4. Search karein **`YouTube Data API v3`** → Click → **Enable**.
-5. Left menu → **APIs & Services** → **OAuth consent screen** (ya Google Auth Platform):
-   - User Type: **External** → Create.
-   - App Name: `Social Copilot`, Support Email: apni nayi Gmail, Developer contact email: apni nayi Gmail.
-   - **Data Access / Scopes** → Add scopes:
-     - `https://www.googleapis.com/auth/youtube.readonly`
-     - `https://www.googleapis.com/auth/youtube.upload`
-     - `https://www.googleapis.com/auth/youtube.force-ssl`
-     - `openid`, `email`, `profile`
-   - **Audience / Test users** → **Add Users** → apni Gmail add karein jis par YouTube channel hai! *(Agar yahan add nahi karenge to "Access blocked" error aayega.)*
-6. Left menu → **APIs & Services** → **Credentials** → **+ Create Credentials** → **OAuth client ID**.
-7. Application type: **Web application** → Name: `Social Copilot Web`.
-8. **Authorized JavaScript origins** mein add karein:
-   - `http://localhost:3000`
-   - `https://AAPKA-TUNNEL-URL`
-9. **Authorized redirect URIs** mein **EXACT** add karein:
-   - `http://localhost:3000/api/oauth/youtube/callback`
-   - `https://AAPKA-TUNNEL-URL/api/oauth/youtube/callback`
-10. **Create** par click karein → **Client ID** aur **Client Secret** copy karke `.env` mein paste karein:
-    ```env
-    YOUTUBE_CLIENT_ID=xxxx.apps.googleusercontent.com
-    YOUTUBE_CLIENT_SECRET=GOCSPX-xxxx
-    ```
+## Deploying on Hostinger (Node.js + GitHub)
+
+1. Push your repository to GitHub (confirm `.env`, `node_modules/`, `public/uploads/`, and `dist/` are in `.gitignore`).
+2. In Hostinger hPanel, create a **Node.js Web App** linked to your GitHub repo.
+3. Choose Framework preset: **Express** (or **Other / Node.js / Custom** — do **not** pick static Vite/React).
+4. Set:
+   - **Node.js Version:** `20` or `22`
+   - **Build Command:** `npm run build`
+   - **Start Command:** `npm start`
+   - **Entry File:** `dist/server.cjs`
+5. Add all required environment variables in Hostinger's **Environment Variables** panel (keep `NODE_ENV=production` and `INNGEST_DEV=0`).
+6. Deploy and verify the server status by opening:
+   `https://YOUR-DOMAIN/api/health`
+   This returns safe `true/false` flags for `database`, `cloudinaryConfigured`, and `inngestMode` without revealing any secrets.
+
+An `.htaccess` file is included in the project root so refreshing client-side routes never returns a 404.
 
 ---
 
-### Step 9: Meta / Facebook & Instagram Business Setup
-Is project mein Facebook Page, Facebook Profile, aur Instagram Business account **ek hi Meta App** se connect hote hain.
+## Quick Guide for Team Testers
 
-1. [https://developers.facebook.com](https://developers.facebook.com) par jayein → **My Apps** → **Create App**.
-2. Use case: **Other** → App type: **Business** → App Name: `Social Copilot` → Create.
-3. App Dashboard mein **App Settings** → **Basic** par jayein:
-   - **App ID** copy karein.
-   - **App Secret** → **Show** → copy karein.
-   - **App Domains** mein apna tunnel domain add karein (bina `https://` ke, e.g. `xxxx.trycloudflare.com`).
-4. Left menu → **Add Product** → **Facebook Login for Business** (ya **Facebook Login**) → **Set up**.
-5. **Facebook Login** → **Settings** → **Valid OAuth Redirect URIs** mein **EXACT** dono add karein:
-   - `https://AAPKA-TUNNEL-URL/api/oauth/facebook/callback`
-   - `https://AAPKA-TUNNEL-URL/api/oauth/instagram/callback`
-   - *(Local testing ke liye `http://localhost:3000/api/oauth/facebook/callback` aur `http://localhost:3000/api/oauth/instagram/callback` bhi add kar dein.)*
-6. **Important (Instagram Business Connect karne ke liye):**
-   - Instagram account **Business** ya **Creator** hona chahiye (Personal account API par kaam nahi karta).
-   - Instagram account ko apne **Facebook Page** se link hona chahiye (Facebook Page → Settings → Linked Accounts → Instagram).
-   - App jab **Development Mode** mein ho to jis Facebook account se Page/IG linked hai usay **App Roles → Roles** mein Admin/Developer/Tester hona chahiye.
-7. `.env` mein paste karein (long-lived 60-day token exchange server khud `/api/oauth/facebook/callback` mein karta hai!):
-   ```env
-   FACEBOOK_CLIENT_ID="aapka_meta_app_id"
-   FACEBOOK_CLIENT_SECRET="aapka_meta_app_secret"
-   META_OAUTH_REDIRECT_URI="https://AAPKA-TUNNEL-URL/api/oauth/facebook/callback"
-   META_API_VERSION="v25.0"
-   META_OAUTH_SCOPES="pages_manage_posts,pages_read_engagement,pages_show_list,instagram_basic,instagram_content_publish,public_profile,read_insights"
-   ```
-   > **Note:** Purani `.env` ke `FACEBOOK_LONG_LIVED_TOKEN`, `FACEBOOK_PAGE_ID`, `FACEBOOK_PAGE_ACCESS_TOKEN`, aur `INSTAGRAM_BUSINESS_ACCOUNT_ID` sirf manual Graph API Explorer testing ke liye thay — **yeh zaroori nahi hain** kyunke app OAuth ke baad tokens khud Neon DB (`social_accounts`) mein encrypt karke save kar deti hai.
+If you are testing the **live deployed app** (`https://serene-green-mosquito-40.hostingersite.com`), you **do not** need to set up Neon Database, Cloudinary, Clerk, or any API keys — those are already running on the hosted instance.
+
+To connect your own test social accounts while our developer apps are in Sandbox / Testing mode:
+
+1. **Facebook + Instagram (Meta):** Create a **Facebook Page** (not just a personal profile) and switch a dedicated test **Instagram account** to **Creator** or **Business**. Link the Instagram account to that Facebook Page in settings, then share the main **Facebook Profile ID** that manages the Page so you can be added as a tester in Meta Developer Mode.
+2. **TikTok:** Share a dedicated test TikTok account (email/password) or coordinate a quick **QR code scan** so it can be added to the TikTok Sandbox Target Users list. Keep the test account set to *Private* during Sandbox posting.
+3. **YouTube:** Share your **Gmail address** so it can be added to Google Cloud's OAuth test users list.
+
+*(Detailed step-by-step instructions are included in `Social_Copilot_Team_Setup_and_Testing_Guide.docx`.)*
 
 ---
 
-### Step 10: LinkedIn Developers Setup
-1. [https://www.linkedin.com/developers/apps](https://www.linkedin.com/developers/apps) par jayein → **Create App**.
-2. App Name: `Social Copilot`, LinkedIn Page (apna ya dummy page create karke select karein), Logo upload karein → Create.
-3. **Products** tab mein jayein aur Request Access karein:
-   - **Sign In with LinkedIn using OpenID Connect**
-   - **Share on LinkedIn**
-4. **Auth** tab mein jayein:
-   - **OAuth 2.0 settings** → **Authorized redirect URLs for your app** → Edit → Add:
-     - `http://localhost:3000/api/oauth/linkedin/callback`
-     - `https://AAPKA-TUNNEL-URL/api/oauth/linkedin/callback`
-   - **Client ID** aur **Primary Client Secret** copy karein.
-5. `.env` mein paste karein:
-   ```env
-   LINKEDIN_CLIENT_ID=aapka_linkedin_client_id
-   LINKEDIN_CLIENT_SECRET=aapka_linkedin_client_secret
-   ```
+## Database Tables
+
+Defined in `lib/db/schema.ts` (managed via Drizzle ORM):
+
+- `users` — Synced Clerk user accounts
+- `social_accounts` — Connected channels with encrypted OAuth tokens and stats
+- `posts` — Created, drafted, scheduled, and published posts
+- `post_targets` — Per-platform publish status and external post IDs
+- `media_assets` — Uploaded media references
+- `auto_reply_rules` & `comment_logs` — Comment monitoring and reply history
+- `auto_comment_rules`, `auto_comment_logs`, `auto_comment_settings` — Automated keyword/AI reply rules and logs
 
 ---
 
-### Step 11: TikTok Developers (Sandbox Testing ke liye)
-1. [https://developers.tiktok.com](https://developers.tiktok.com) par jayein → **Manage Apps** → **Connect an App**.
-2. App create karne ke baad **Sandbox** mode ON karein (video upload testing ke liye app review ke bina Sandbox best hai).
-3. **Products** add karein:
-   - **Login Kit**
-   - **Content Posting API** (Direct Post / Upload enable karein)
-4. **Scopes** enable karein:
-   - `user.info.basic`, `user.info.profile`, `user.info.stats`, `video.upload`, `video.publish`
-5. **Login Kit** → **Redirect URI** mein **EXACT** apna HTTPS tunnel URL add karein (TikTok `localhost` accept nahi karta!):
-   - `https://AAPKA-TUNNEL-URL/api/oauth/tiktok/callback`
-6. **Sandbox → Target Users** mein apna test TikTok account add karein.
-   - **IMPORTANT:** Unaudited / Sandbox apps sirf **Private Account** par video post kar sakti hain! Apne TikTok mobile app mein jayein → **Profile → Settings and Privacy → Privacy → Private Account = ON**.
-7. **Client Key** aur **Client Secret** copy karke `.env` mein paste karein *(sirf **EK** `TIKTOK_REDIRECT_URI` line rakhein — duplicate line mat dalein!)*:
-   ```env
-   TIKTOK_CLIENT_ID="aapka_tiktok_client_key"
-   TIKTOK_CLIENT_SECRET="aapka_tiktok_client_secret"
-   TIKTOK_REDIRECT_URI="https://AAPKA-TUNNEL-URL/api/oauth/tiktok/callback"
-   TIKTOK_API_VERSION="v2"
-   ```
+## Current Limitations & Next Steps
+
+- **Sandbox / Testing Mode:** Meta, Google/YouTube, and TikTok integrations currently run in Developer/Sandbox testing mode. Public launch for arbitrary end-users requires official app review and verification on each platform.
+- **Pricing & Billing:** Subscription plans are currently included as a lightweight workspace tier switcher. Real payment processing (e.g., Stripe) is planned for the commercial SaaS release.
+- **Planned Enhancements:** Team workspaces & role permissions, deeper analytics exports, Instagram/TikTok comment automation parity, and automated token health alerts.
 
 ---
 
-### Step 12: Twitter / X (Optional)
-1. [https://developer.x.com](https://developer.x.com) par App banayein → OAuth 2.0 enable karein.
-2. Callback URL: `https://AAPKA-TUNNEL-URL/api/oauth/twitter/callback`
-3. `.env` mein paste karein:
-   ```env
-   TWITTER_CLIENT_ID=
-   TWITTER_CLIENT_SECRET=
-   ```
+## Security Reminder
 
----
-
-## 3. Roz App Chalane ka Sahi Order (4 Terminals)
-
-| Terminal | Command | Kya karta hai |
-| :--- | :--- | :--- |
-| **Terminal 1** (Sirf jab schema change ho) | `npx drizzle-kit push` | Neon DB mein saari tables create/sync karta hai |
-| **Terminal 2** | `npm run dev` | Express API + React Vite app `http://localhost:3000` par chalata hai |
-| **Terminal 3** | `npm run inngest` | Inngest Dev Server `http://localhost:8288` par chalata hai |
-| **Terminal 4** | `cloudflared tunnel --protocol http2 --url http://localhost:3000` *(ya `ngrok http 3000` / VS Code Dev Tunnel)* | Public HTTPS link banata hai OAuth callbacks aur testing ke liye |
-
-> **Important Tip:** Terminal 4 se naya HTTPS link mile to usay `.env` (`APP_URL`, `NEXT_PUBLIC_APP_URL`, `META_OAUTH_REDIRECT_URI`, aur `TIKTOK_REDIRECT_URI`) + Developer Portals (TikTok, Meta, YouTube, LinkedIn) ke Redirect URIs mein update karein, aur Terminal 2 (`npm run dev`) ko restart karein.
-
----
-
-## 4. Quick Checklist — Redirect URIs Reference
-
-Jab aapka tunnel URL `https://YOUR-DOMAIN` ho:
-- **YouTube:** `https://YOUR-DOMAIN/api/oauth/youtube/callback`
-- **Facebook:** `https://YOUR-DOMAIN/api/oauth/facebook/callback`
-- **Instagram:** `https://YOUR-DOMAIN/api/oauth/instagram/callback`
-- **LinkedIn:** `https://YOUR-DOMAIN/api/oauth/linkedin/callback`
-- **TikTok:** `https://YOUR-DOMAIN/api/oauth/tiktok/callback`
-- **Twitter/X:** `https://YOUR-DOMAIN/api/oauth/twitter/callback`
-- **Clerk Webhook:** `https://YOUR-DOMAIN/api/webhook/clerk`
-- **Inngest Sync:** `https://YOUR-DOMAIN/api/inngest`
+Never share or commit `.env` files, database passwords, OAuth client secrets, or API secret keys to GitHub or public chats. If any credential is ever exposed, rotate it immediately in the provider dashboard.
